@@ -1,0 +1,1 @@
+"""Minimal bite assistant package."""

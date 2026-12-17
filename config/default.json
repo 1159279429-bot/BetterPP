@@ -1,0 +1,75 @@
+{
+  "reference": {
+    "width": 1920,
+    "height": 1200
+  },
+  "window": {
+    "keywords": ["星布谷地", "Petit Planet", "PetitPlanet"],
+    "process_names": ["PetitPlanet.exe"],
+    "capture_fps": 30
+  },
+  "bite": {
+    "template": "templates/bite_hook.png",
+    "threshold": 0.80,
+    "scales": [0.72, 0.75, 0.78]
+  },
+  "pin": {
+    "template": "templates/clean/gather_clean.png",
+    "threshold": 0.55,
+    "scales": [0.65, 0.75, 0.85, 0.95],
+    "top_k": 6
+  },
+  "glyph": {
+    "threshold": 0.80,
+    "margin": 0.15,
+    "confirm_frames": 2,
+    "bite_template": "templates/clean/bite_hook_clean.png",
+    "gather_template": "templates/clean/gather_clean.png",
+    "bug_template": "templates/clean/bug_clean.png"
+  },
+  "pickup": {
+    "template": "templates/clean/pickup_clean.png",
+    "threshold": 0.99,
+    "scales": [0.7, 0.75, 0.8, 0.85, 1.0],
+    "key": "f",
+    "hold_seconds": 2.0,
+    "cooldown": 1.0
+  },
+  "feed": {
+    "badge_template": "templates/feed/z_badge.png",
+    "zero_template": "templates/feed/zero_glyph.png",
+    "min_score": 0.85,
+    "scale_min": 0.60,
+    "scale_max": 2.00,
+    "scale_step": 0.05,
+    "refine_step": 0.01,
+    "verify_score": 0.75,
+    "bright_v": 120,
+    "empty_ratio": 0.006,
+    "arc_center_dx": -0.82,
+    "arc_center_dy": -1.46,
+    "arc_r_min": 1.02,
+    "arc_r_max": 1.62,
+    "arc_min_abs_angle": 112.0,
+    "number_enabled": true,
+    "number_min_score": 0.76,
+    "digit_scale_factor_min": 0.85,
+    "digit_scale_factor_max": 1.15,
+    "digit_scale_factor_step": 0.03,
+    "digit_roi_dx_min": -4.2,
+    "digit_roi_dx_max": -1.9,
+    "digit_roi_dy_min": -1.9,
+    "digit_roi_dy_max": 0.2,
+    "key": "z",
+    "key_hold": 0.06,
+    "first_delay": 1.5,
+    "interval": 5.0,
+    "scan_interval": 0.5,
+    "confirm_frames": 2,
+    "relocate_seconds": 2.0,
+    "require_foreground": true
+  },
+  "hold_seconds": 4.0,
+  "scan_interval": 0.04,
+  "cooldown": 1.0
+}

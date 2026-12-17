@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+env/
+
+# 运行产物与个人配置
+logs/
+debug/
+auto_fish_logs/
+python_path.txt
+config/ui.json
+*.log
+crash.log
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# 系统与编辑器
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
