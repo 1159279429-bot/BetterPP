@@ -1,7 +1,0 @@
-ultralytics==8.4.239
-opencv-python==5.1.0.95
-mss==10.2.0
-PyDirectInput==1.0.4
-numpy==2.5.5
-pillow==13.0.0
-pynput>=1.7.0

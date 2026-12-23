@@ -2,30 +2,69 @@
   "model": "fish_shadow_yolo11n.pt",
   "infer": {
     "imgsz": 1280,
-    "night_imgsz": 1536,
+    "night_imgsz": 1280,
     "conf": 0.35,
     "night_conf": 0.3,
     "iou": 0.5,
     "device": "0",
-    "max_det": 30
+    "max_det": 30,
+    "interval": 0.5,
+    "onnx_model": "fish_shadow_yolo11n.onnx",
+    "use_onnx": true,
+    "threads": 2
   },
   "fish": {
-    "roi": [150, 80, 1780, 1120],
+    "roi": [
+      150,
+      80,
+      1780,
+      1120
+    ],
     "ui_exclude": [
-      [0, 0, 360, 220],
-      [0, 1040, 330, 1200],
-      [1600, 1000, 1920, 1200]
+      [
+        0,
+        0,
+        360,
+        220
+      ],
+      [
+        0,
+        1040,
+        330,
+        1200
+      ],
+      [
+        1600,
+        1000,
+        1920,
+        1200
+      ]
     ],
     "min_box": 10,
     "max_box": 420
   },
   "night_fallback": {
     "enabled": true,
-    "probe_roi": [300, 200, 1700, 1000],
+    "probe_roi": [
+      300,
+      200,
+      1700,
+      1000
+    ],
     "max_median_v": 110,
     "min_mean_hue": 72,
-    "roi": [230, 170, 1690, 870],
-    "sat_thresholds": [215, 225, 235, 245],
+    "roi": [
+      230,
+      170,
+      1690,
+      870
+    ],
+    "sat_thresholds": [
+      215,
+      225,
+      235,
+      245
+    ],
     "val_max": 150,
     "min_area": 300,
     "max_area": 9000,
@@ -44,8 +83,18 @@
     "front_y_limit": 696
   },
   "window": {
-    "keywords": ["星布谷地", "Petit Planet", "PetitPlanet"],
-    "process_names": ["PetitPlanet.exe"]
+    "keywords": [
+      "星布谷地",
+      "Petit Planet",
+      "PetitPlanet"
+    ],
+    "process_names": [
+      "PetitPlanet.exe"
+    ]
+  },
+  "capture": {
+    "fps": 30,
+    "use_wgc": true
   },
   "turn": {
     "tolerance_px": 28,
@@ -62,25 +111,83 @@
     "solid_coverage": 0.82,
     "ring_ratio_min": 0.35,
     "ring_ratio_max": 2.0,
+    "ring_band_frac_min": 0.35,
+    "ring_inner_fill_max": 0.3,
     "min_white": 150,
     "pink_min": 250,
     "settle_retries": 4,
     "settle_poll": 0.12,
     "fallback_ring_window": 520,
-    "hook_templates": ["templates/hook_icon_a.png", "templates/hook_icon_b.png"],
+    "hook_templates": [
+      "templates/hook_icon_a.png",
+      "templates/hook_icon_b.png"
+    ],
     "star_template": "templates/star_icon.png",
-    "hook_scales": [0.8, 0.9, 1.0, 1.1, 1.2],
-    "star_scales": [0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4],
+    "hook_scales": [
+      0.8,
+      0.9,
+      1.0,
+      1.1,
+      1.2
+    ],
+    "star_scales": [
+      0.7,
+      0.8,
+      0.9,
+      1.0,
+      1.1,
+      1.2,
+      1.3,
+      1.4
+    ],
     "hook_threshold": 0.75,
     "star_threshold": 0.72,
-    "icon_search_half": 140
+    "icon_search_half": 140,
+    "ring_band_frac_min": 0.5,
+    "ring_inner_fill_max": 0.16,
+    "max_none_waits": 18,
+    "aim_ui_zones": [
+      [
+        0,
+        0,
+        360,
+        220
+      ],
+      [
+        0,
+        1040,
+        330,
+        1200
+      ],
+      [
+        1600,
+        1000,
+        1920,
+        1200
+      ],
+      [
+        600,
+        0,
+        900,
+        110
+      ],
+      [
+        900,
+        0,
+        1920,
+        140
+      ]
+    ]
   },
   "cast": {
     "bite_timeout": 60.0,
     "bite_scan": 0.04,
-    "hold_left_seconds": 4.0,
+    "reel_mode": "tap",
+    "reel_tap_hold": 0.08,
     "after_cast": 0.4,
     "after_catch": 1.2,
+    "cast_verify": 0.12,
+    "cast_verify_retries": 2,
     "timeout_reel_click": true,
     "timeout_reel_hold": 0.12,
     "timeout_reel_wait": 1.0,
@@ -89,16 +196,28 @@
   "bite": {
     "template": "bite_hook.png",
     "threshold": 0.8,
-    "scales": [0.72, 0.75, 0.78]
+    "scales": [
+      0.72,
+      0.75,
+      0.78
+    ],
+    "roi": [
+      200,
+      80,
+      1720,
+      1120
+    ]
   },
   "scan": {
     "direction": 1,
     "mouse_dx": 100,
     "full_turn_px": 5040,
+    "max_turn_px": 6300.0,
     "fine_mouse_dx": 25,
     "fine_zone_px": 260,
     "duration": 0.0,
-    "settle": 0.12
+    "settle": 0.12,
+    "detect_wait": 0.85
   },
   "blacklist": {
     "seconds": 12.0,
@@ -113,5 +232,6 @@
     "minimize_console": true,
     "focus_retries": 3
   },
+  "state_file": "auto_fish_state.json",
   "log_dir": "auto_fish_logs"
 }

@@ -12,7 +12,7 @@
   6. 找鱼时始终朝同一方向旋转；连续转满 360° 仍未发现鱼影，会自动停止任务。
   7. 重复，直到 F12 急停、转满 360° 无鱼影，或达到 --minutes/--once 限制。
 
-运行环境：由 BetterPP 首次运行时自动检测/安装，也可用 --python 指定
+运行环境：优先读取同目录 python_path.txt，否则使用 %LOCALAPPDATA%\\AutoFish\\python313\\Scripts\\python.exe
 """
 from __future__ import annotations
 
@@ -42,13 +42,18 @@ REF_W, REF_H = 1920, 1200
 DEFAULT_CONFIG: dict = {
     "model": "fish_shadow_yolo11n.pt",
     "infer": {
+        # 2.0：鱼影检测改为后台低频 ONNX 推理 + ROI 裁剪，不再在瞄准循环里反复跑 YOLO。
         "imgsz": 1280,
-        "night_imgsz": 1536,
+        "night_imgsz": 1280,
         "conf": 0.35,
         "night_conf": 0.30,
         "iou": 0.5,
         "device": "0",
         "max_det": 30,
+        "interval": 0.5,
+        "onnx_model": "fish_shadow_yolo11n.onnx",
+        "use_onnx": True,
+        "threads": 2,
     },
     "fish": {
         "roi": [150, 80, 1780, 1120],
@@ -92,6 +97,11 @@ DEFAULT_CONFIG: dict = {
         "keywords": ["星布谷地", "Petit Planet", "PetitPlanet"],
         "process_names": ["PetitPlanet.exe"],
     },
+    "capture": {
+        # 单抓帧线程：只保留一个最新帧槽位，瞄准/白圈/咬钩都读同一份最新帧。
+        "fps": 30,
+        "use_wgc": True,
+    },
     "turn": {
         "tolerance_px": 28,
         "tap_w_seconds": 0.08,
@@ -107,6 +117,16 @@ DEFAULT_CONFIG: dict = {
         "solid_coverage": 0.82,
         "ring_ratio_min": 0.35,
         "ring_ratio_max": 2.0,
+        "ring_band_frac_min": 0.35,
+        "ring_inner_fill_max": 0.30,
+        "max_none_waits": 18,
+        "aim_ui_zones": [
+            [0, 0, 360, 220],
+            [0, 1040, 330, 1200],
+            [1600, 1000, 1920, 1200],
+            [600, 0, 900, 110],
+            [900, 0, 1920, 140],
+        ],
         "min_white": 150,
         "pink_min": 250,
         "settle_retries": 4,
@@ -123,9 +143,13 @@ DEFAULT_CONFIG: dict = {
     "cast": {
         "bite_timeout": 60.0,
         "bite_scan": 0.04,
-        "hold_left_seconds": 4.0,
+        # 河鱼不需要红线/断线确认；原“按住左键 4 秒”改为点按左键收竿。
+        "reel_mode": "tap",
+        "reel_tap_hold": 0.08,
         "after_cast": 0.4,
         "after_catch": 1.2,
+        "cast_verify": 0.12,
+        "cast_verify_retries": 2,
         "timeout_reel_click": True,
         "timeout_reel_hold": 0.12,
         "timeout_reel_wait": 1.0,
@@ -135,15 +159,18 @@ DEFAULT_CONFIG: dict = {
         "template": "bite_hook.png",
         "threshold": 0.80,
         "scales": [0.72, 0.75, 0.78],
+        "roi": [200, 80, 1720, 1120],
     },
     "scan": {
         "direction": 1,
         "mouse_dx": 100,
         "full_turn_px": 5040,
+        "max_turn_px": 6300.0,
         "fine_mouse_dx": 25,
         "fine_zone_px": 260,
         "duration": 0.0,
         "settle": 0.12,
+        "detect_wait": 0.85,
     },
     "blacklist": {"seconds": 12.0, "radius_px": 110},
     "input": {"mouse_steps": 1, "move_duration": 0.0},
@@ -152,6 +179,7 @@ DEFAULT_CONFIG: dict = {
         "minimize_console": True,
         "focus_retries": 3,
     },
+    "state_file": "auto_fish_state.json",
     "log_dir": "auto_fish_logs",
 }
 
@@ -480,6 +508,328 @@ class GameCapture:
             self._sct.close()
         except Exception:
             pass
+
+
+class _WgcGrabber:
+    """可选的 Windows Graphics Capture 抓帧器；环境里没有 windows_capture 时自动退回 mss。"""
+
+    def __init__(self, hwnd: int, client_width: int, client_height: int, fps: int = 30):
+        self.hwnd = hwnd
+        self.client_width = client_width
+        self.client_height = client_height
+        self.interval = 1.0 / max(1, fps)
+        self.latest: np.ndarray | None = None
+        self.error = ""
+        self._control = None
+        self._capture = None
+        self._last_copy = 0.0
+        self._condition = threading.Condition()
+
+    def start(self) -> None:
+        from windows_capture import WindowsCapture
+
+        capture = WindowsCapture(
+            window_hwnd=self.hwnd,
+            cursor_capture=False,
+            draw_border=False,
+            minimum_update_interval=16,
+        )
+
+        @capture.event
+        def on_frame_arrived(frame, capture_control):
+            self._control = capture_control
+            now = time.monotonic()
+            if now - self._last_copy < self.interval:
+                return
+            self._last_copy = now
+            bgr = frame.convert_to_bgr().frame_buffer
+            raw_h, raw_w = bgr.shape[:2]
+            if raw_w < self.client_width or raw_h < self.client_height:
+                self.error = f"capture too small: {raw_w}x{raw_h}"
+                return
+            offset_x = max(0, (raw_w - self.client_width) // 2)
+            offset_y = max(0, raw_h - self.client_height)
+            crop = bgr[
+                offset_y : offset_y + self.client_height,
+                offset_x : offset_x + self.client_width,
+            ]
+            if crop.shape[0] != self.client_height or crop.shape[1] != self.client_width:
+                return
+            self.latest = crop.copy()
+            with self._condition:
+                self._condition.notify_all()
+
+        @capture.event
+        def on_closed():
+            self.error = "window closed"
+            with self._condition:
+                self._condition.notify_all()
+
+        self._capture = capture
+        self._control = capture.start_free_threaded()
+
+    def get(self, timeout: float = 0.3) -> np.ndarray | None:
+        with self._condition:
+            if self.latest is None:
+                self._condition.wait(timeout)
+            if self.latest is None:
+                return None
+            return self.latest.copy()
+
+    def stop(self) -> None:
+        try:
+            if self._control is not None:
+                self._control.stop()
+                self._control.wait()
+        except Exception:
+            pass
+        finally:
+            self._control = None
+            self._capture = None
+
+
+class CaptureHub:
+    """单抓帧线程：把“最新一帧 + 时间戳”发布给全部消费者。
+
+    这是 2.0 的核心：瞄准、白圈轮询、咬钩检测都从这里取同一帧，
+    任何循环都不再自行 mss.grab()，也不在循环里重复全屏截图。
+    """
+
+    def __init__(self, cfg: dict, logger: Logger):
+        self.cfg = cfg
+        self.log = logger
+        ccfg = cfg.get("capture", {})
+        self.fps = max(5, min(60, int(ccfg.get("fps", 30))))
+        self.use_wgc = bool(ccfg.get("use_wgc", True))
+        self.keywords = cfg["window"].get("keywords", ["星布谷地"])
+        self.process_names = cfg["window"].get("process_names", ["PetitPlanet.exe"])
+        self.window: WindowInfo | None = None
+        self._window_lock = threading.Lock()
+        self._cond = threading.Condition()
+        self._latest: np.ndarray | None = None
+        self._ts = 0.0
+        self._seq = 0
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.error = ""
+        self._wgc_disabled = not self.use_wgc
+        self._wgc_available: bool | None = None
+        _enable_dpi_awareness()
+        self.refresh_window()
+
+    # -- window ------------------------------------------------------------
+    def refresh_window(self) -> WindowInfo | None:
+        windows = find_windows(self.keywords, self.process_names)
+        with self._window_lock:
+            self.window = windows[0] if windows else None
+            return self.window
+
+    def _current_window(self) -> WindowInfo | None:
+        with self._window_lock:
+            return self.window
+
+    def is_foreground(self) -> bool:
+        win = self._current_window()
+        if win is None:
+            return False
+        fg = user32.GetForegroundWindow()
+        return fg == win.hwnd or user32.GetAncestor(fg, 2) == win.hwnd
+
+    def ref_scale(self) -> tuple[float, float]:
+        win = self._current_window()
+        if win is None or win.client_width <= 0 or win.client_height <= 0:
+            return 1.0, 1.0
+        return win.client_width / REF_W, win.client_height / REF_H
+
+    def focus(self) -> None:
+        win = self._current_window()
+        if win is None:
+            win = self.refresh_window()
+        if win is None:
+            raise CaptureError("找不到《星布谷地》窗口")
+        hwnd = win.hwnd
+        if user32.IsIconic(hwnd):
+            user32.PostMessageW(hwnd, 0x0112, 0xF120, 0)
+            time.sleep(0.6)
+            user32.ShowWindow(hwnd, 9)
+            time.sleep(0.2)
+        if not self.is_foreground():
+            fg = user32.GetForegroundWindow()
+            fg_tid = user32.GetWindowThreadProcessId(fg, None)
+            target_tid = user32.GetWindowThreadProcessId(hwnd, None)
+            attached = False
+            if fg_tid and target_tid and fg_tid != target_tid:
+                attached = bool(user32.AttachThreadInput(fg_tid, target_tid, True))
+            try:
+                user32.BringWindowToTop(hwnd)
+                user32.SetForegroundWindow(hwnd)
+                user32.SetFocus(hwnd)
+            finally:
+                if attached:
+                    user32.AttachThreadInput(fg_tid, target_tid, False)
+        time.sleep(0.15)
+        self.refresh_window()
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="CaptureHub", daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+
+    # -- publish / read ----------------------------------------------------
+    def _publish(self, frame: np.ndarray) -> None:
+        ts = time.monotonic()
+        with self._cond:
+            self._latest = frame
+            self._ts = ts
+            self._seq += 1
+            self.error = ""
+            self._cond.notify_all()
+
+    def latest(self, max_age: float | None = None) -> tuple[np.ndarray, float, int] | None:
+        with self._cond:
+            if self._latest is None:
+                return None
+            if max_age is not None and time.monotonic() - self._ts > max_age:
+                return None
+            return self._latest, self._ts, self._seq
+
+    def wait_newer(
+        self,
+        after_seq: int | None = None,
+        after_ts: float | None = None,
+        timeout: float = 1.0,
+    ) -> tuple[np.ndarray, float, int] | None:
+        """等到比给定的 seq/ts 更新的一帧；超时返回当前最新帧（若存在）。"""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            while not self._stop.is_set():
+                if self._latest is not None:
+                    seq_ok = after_seq is None or self._seq != after_seq
+                    ts_ok = after_ts is None or self._ts > after_ts
+                    # 同时给出 seq 和 ts 时优先满足 ts；只给 seq 时按 seq。
+                    if after_seq is not None and after_ts is not None:
+                        ready = seq_ok and ts_ok
+                    elif after_seq is not None:
+                        ready = seq_ok
+                    else:
+                        ready = ts_ok
+                    if ready:
+                        return self._latest, self._ts, self._seq
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if self._latest is not None:
+                        return self._latest, self._ts, self._seq
+                    return None
+                self._cond.wait(min(remaining, 0.05))
+            return None
+
+    def wait_after(self, threshold_ts: float, timeout: float = 1.0) -> tuple[np.ndarray, float, int] | None:
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            while not self._stop.is_set():
+                if self._latest is not None and self._ts >= threshold_ts:
+                    return self._latest, self._ts, self._seq
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if self._latest is not None:
+                        return self._latest, self._ts, self._seq
+                    return None
+                self._cond.wait(min(remaining, 0.05))
+            return None
+
+    # -- capture loop ------------------------------------------------------
+    def _run(self) -> None:
+        sct = None
+        wgc: _WgcGrabber | None = None
+        wgc_hwnd: int | None = None
+        last_win_check = 0.0
+        try:
+            if not self._wgc_disabled:
+                try:
+                    import windows_capture  # noqa: F401
+                    self._wgc_available = True
+                except Exception:
+                    self._wgc_available = False
+                    self._wgc_disabled = True
+            while not self._stop.is_set():
+                now = time.monotonic()
+                win = self._current_window()
+                if win is None or now - last_win_check > 1.0:
+                    last_win_check = now
+                    win = self.refresh_window()
+                if win is None:
+                    self.error = "没有找到游戏窗口，请先启动《星布谷地》"
+                    self._stop.wait(0.2)
+                    continue
+                if user32.IsIconic(win.hwnd):
+                    self.error = "游戏窗口已最小化，请先恢复窗口"
+                    self._stop.wait(0.2)
+                    continue
+                left, top, width, height = _client_rect(win.hwnd)
+                if width <= 0 or height <= 0:
+                    self.error = "游戏窗口尺寸为 0，请恢复窗口"
+                    self._stop.wait(0.2)
+                    continue
+                t0 = time.monotonic()
+                frame: np.ndarray | None = None
+                # 1) 可选 WGC：读取游戏自身交换链，控制台/其他窗口遮挡也不影响。
+                if self.use_wgc and not self._wgc_disabled:
+                    if wgc is None or wgc_hwnd != win.hwnd or (wgc.client_width, wgc.client_height) != (width, height):
+                        if wgc is not None:
+                            wgc.stop()
+                            wgc = None
+                        try:
+                            wgc = _WgcGrabber(win.hwnd, width, height, self.fps)
+                            wgc.start()
+                            wgc_hwnd = win.hwnd
+                        except Exception as exc:
+                            wgc = None
+                            self._wgc_disabled = True
+                            self._wgc_available = False
+                            self.log(f"WGC 抓帧不可用，改用 mss：{type(exc).__name__}: {exc}")
+                    if wgc is not None:
+                        raw = wgc.get(0.12)
+                        if raw is not None and raw.shape[1] == width and raw.shape[0] == height:
+                            frame = raw
+                        elif wgc.error:
+                            wgc.stop()
+                            wgc = None
+                # 2) mss 兜底
+                if frame is None:
+                    if sct is None:
+                        sct = mss.MSS()
+                    shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
+                    raw = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
+                    frame = raw[:, :, :3].copy()
+                if (width, height) != (REF_W, REF_H):
+                    frame = cv2.resize(frame, (REF_W, REF_H), interpolation=cv2.INTER_AREA)
+                win.client_left, win.client_top = left, top
+                win.client_width, win.client_height = width, height
+                self._publish(frame)
+                # 限速到目标 FPS；捕获耗时已超过间隔就不额外 sleep。
+                elapsed = time.monotonic() - t0
+                self._stop.wait(max(0.0, 1.0 / self.fps - elapsed))
+        except Exception as exc:
+            self.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            if wgc is not None:
+                wgc.stop()
+            if sct is not None:
+                try:
+                    sct.close()
+                except Exception:
+                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -822,74 +1172,225 @@ class NightBlobDetector:
         return fish
 
 
+class OnnxFishBackend:
+    """YOLO11n 导出的动态 ONNX 鱼影检测后端（CPU 少线程，低负载）。"""
+
+    def __init__(self, cfg: dict, logger: Logger, model_path: Path):
+        import onnxruntime as ort
+
+        self.log = logger
+        infer = cfg["infer"]
+        self.imgsz = int(infer.get("imgsz", 1280))
+        self.conf = float(infer.get("conf", 0.35))
+        self.iou = float(infer.get("iou", 0.5))
+        self.max_det = int(infer.get("max_det", 30))
+        threads = max(1, int(infer.get("threads", 2)))
+        so = ort.SessionOptions()
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        so.intra_op_num_threads = threads
+        so.inter_op_num_threads = 1
+        so.log_severity_level = 3
+        self.session = ort.InferenceSession(
+            str(model_path), sess_options=so, providers=["CPUExecutionProvider"]
+        )
+        self.input_name = self.session.get_inputs()[0].name
+        self.output_name = self.session.get_outputs()[0].name
+
+    @staticmethod
+    def _letterbox(im: np.ndarray, size: int) -> tuple[np.ndarray, float, int, int]:
+        h, w = im.shape[:2]
+        r = min(size / max(1, h), size / max(1, w))
+        nw, nh = int(round(w * r)), int(round(h * r))
+        dw, dh = (size - nw) // 2, (size - nh) // 2
+        canvas = cv2.copyMakeBorder(
+            cv2.resize(im, (nw, nh), interpolation=cv2.INTER_LINEAR),
+            dh, size - nh - dh, dw, size - nw - dw,
+            cv2.BORDER_CONSTANT, value=(114, 114, 114),
+        )
+        return canvas, r, dw, dh
+
+    def detect_roi(
+        self,
+        frame: np.ndarray,
+        roi: tuple[int, int, int, int],
+        imgsz: int,
+        conf: float,
+    ) -> list["Fish"]:
+        x0, y0, x1, y1 = roi
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(frame.shape[1], x1), min(frame.shape[0], y1)
+        if x1 <= x0 or y1 <= y0:
+            return []
+        crop = frame[y0:y1, x0:x1]
+        size = max(32, int(round(imgsz / 32.0)) * 32)
+        lb, r, dw, dh = self._letterbox(crop, size)
+        blob = cv2.dnn.blobFromImage(
+            lb, 1.0 / 255.0, (size, size), swapRB=True, crop=False
+        )
+        out = self.session.run([self.output_name], {self.input_name: blob})[0]
+        if out.ndim == 3:
+            out = out[0]
+        if out.size == 0:
+            return []
+        # YOLO 输出布局为 [4+nc, anchors]；本模型只有 1 类（fish_shadow）。
+        if out.shape[0] > out.shape[1]:
+            out = out.T
+        scores = out[4]
+        sel = scores >= conf
+        if not np.any(sel):
+            return []
+        b = out[:4, sel].T
+        sc = scores[sel]
+        cx = (b[:, 0] - dw) / r + x0
+        cy = (b[:, 1] - dh) / r + y0
+        bw = b[:, 2] / r
+        bh = b[:, 3] / r
+        bx1 = cx - bw / 2.0
+        by1 = cy - bh / 2.0
+        rects = np.stack([bx1, by1, bw, bh], axis=1).astype(np.float32)
+        try:
+            idx = cv2.dnn.NMSBoxes(rects.tolist(), sc.tolist(), conf, self.iou)
+        except Exception:
+            idx = []
+        if len(idx) == 0:
+            return []
+        idx = np.array(idx).reshape(-1)[: self.max_det]
+        fish: list[Fish] = []
+        for i in idx:
+            fish.append(
+                Fish(float(bx1[i]), float(by1[i]), float(bx1[i] + bw[i]),
+                     float(by1[i] + bh[i]), float(sc[i]))
+            )
+        return fish
+
+
 class FishDetector:
     def __init__(self, cfg: dict, logger: Logger):
-        from ultralytics import YOLO
-
         self.cfg = cfg
         self.log = logger
-        model_path = Path(cfg["model"])
+        self.night_detector = NightBlobDetector(cfg)
+        self._last_fallback_log = 0.0
+        infer = cfg["infer"]
+        self._torch_model = None
+        self._torch_device = "cpu"
+        self._onnx: OnnxFishBackend | None = None
+        self.backend = "none"
+
+        onnx_cfg = str(infer.get("onnx_model", "") or "")
+        onnx_path = Path(onnx_cfg)
+        if not onnx_path.is_absolute():
+            onnx_path = ROOT / onnx_path
+        if bool(infer.get("use_onnx", True)) and onnx_cfg and onnx_path.exists():
+            try:
+                self._onnx = OnnxFishBackend(cfg, logger, onnx_path)
+                self.backend = "onnx"
+                self.log(
+                    f"已加载 ONNX 鱼影模型：{onnx_path.name}"
+                    f"（ROI 输入 {int(infer.get('imgsz', 1280))}，CPU 线程 {int(infer.get('threads', 2))}）"
+                )
+            except Exception as exc:
+                self.log(f"ONNX 后端不可用，回退 PyTorch YOLO：{type(exc).__name__}: {exc}")
+                self._onnx = None
+        if self._onnx is None:
+            self._init_torch()
+
+    def _init_torch(self) -> None:
+        if self._torch_model is not None:
+            return
+        from ultralytics import YOLO
+
+        model_path = Path(self.cfg["model"])
         if not model_path.is_absolute():
             model_path = ROOT / model_path
         if not model_path.exists():
             raise FileNotFoundError(f"模型不存在：{model_path}")
-        self.model = YOLO(str(model_path))
-        self.device = str(cfg["infer"].get("device", "0"))
+        self._torch_model = YOLO(str(model_path))
+        self._torch_device = str(self.cfg["infer"].get("device", "0"))
         try:
             import torch
 
-            if self.device != "cpu" and not torch.cuda.is_available():
+            if self._torch_device != "cpu" and not torch.cuda.is_available():
                 self.log("CUDA 不可用，鱼影检测改用 CPU（会慢很多）")
-                self.device = "cpu"
+                self._torch_device = "cpu"
         except Exception:
-            self.device = "cpu"
-        self.log(f"已加载模型：{model_path.name}（device={self.device}）")
-        self.night_detector = NightBlobDetector(cfg)
-        self._last_fallback_log = 0.0
+            self._torch_device = "cpu"
+        self.backend = "torch"
+        self.log(f"已加载 PyTorch 鱼影模型：{model_path.name}（device={self._torch_device}）")
 
-    def detect(self, frame: np.ndarray) -> list[Fish]:
-        infer = self.cfg["infer"]
-        night = self.night_detector.is_night(frame)
-        conf = float(infer.get("conf", 0.35))
-        imgsz = int(infer.get("imgsz", 1280))
-        if night:
-            conf = min(conf, float(infer.get("night_conf", conf)))
-            imgsz = int(infer.get("night_imgsz", imgsz))
-        try:
-            result = self.model.predict(
-                frame,
-                imgsz=imgsz,
-                conf=conf,
-                iou=float(infer.get("iou", 0.5)),
-                device=self.device,
-                verbose=False,
-                max_det=int(infer.get("max_det", 30)),
-            )[0]
-        except Exception as exc:
-            self.log(f"鱼影检测异常：{type(exc).__name__}: {exc}")
-            result = None
+    def _filter_fish(self, fish: list[Fish]) -> list[Fish]:
         roi = self.cfg["fish"].get("roi", [0, 0, REF_W, REF_H])
         rx0, ry0, rx1, ry1 = [int(v) for v in roi]
         min_box = float(self.cfg["fish"].get("min_box", 10))
         max_box = float(self.cfg["fish"].get("max_box", 420))
         excludes = self.cfg["fish"].get("ui_exclude", [])
+        out: list[Fish] = []
+        for f in fish:
+            cx, cy = f.cx, f.cy
+            if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
+                continue
+            if any(x0 <= cx <= x1_ and y0 <= cy <= y1_ for x0, y0, x1_, y1_ in excludes):
+                continue
+            if f.w < min_box or f.h < min_box or f.w > max_box or f.h > max_box:
+                continue
+            out.append(f)
+        out.sort(key=lambda f: -f.conf)
+        return out
+
+    def _detect_torch(self, frame: np.ndarray, night: bool) -> list[Fish]:
+        infer = self.cfg["infer"]
+        conf = float(infer.get("conf", 0.35))
+        imgsz = int(infer.get("imgsz", 1280))
+        if night:
+            conf = min(conf, float(infer.get("night_conf", conf)))
+            imgsz = int(infer.get("night_imgsz", imgsz))
+        result = self._torch_model.predict(
+            frame,
+            imgsz=imgsz,
+            conf=conf,
+            iou=float(infer.get("iou", 0.5)),
+            device=self._torch_device,
+            verbose=False,
+            max_det=int(infer.get("max_det", 30)),
+        )[0]
         fish: list[Fish] = []
-        if result is not None and result.boxes is not None and len(result.boxes) > 0:
+        if result.boxes is not None and len(result.boxes) > 0:
             boxes = result.boxes.xyxy.cpu().numpy()
             confs = result.boxes.conf.cpu().numpy()
-            for xyxy, conf in zip(boxes, confs):
+            for xyxy, c in zip(boxes, confs):
                 x1, y1, x2, y2 = [float(v) for v in xyxy]
-                cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
-                if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
-                    continue
-                if any(x0 <= cx <= x1_ and y0 <= cy <= y1_ for x0, y0, x1_, y1_ in excludes):
-                    continue
-                w, h = x2 - x1, y2 - y1
-                if w < min_box or h < min_box or w > max_box or h > max_box:
-                    continue
-                fish.append(Fish(x1, y1, x2, y2, float(conf)))
+                fish.append(Fish(x1, y1, x2, y2, float(c)))
+        return self._filter_fish(fish)
+
+    def detect(self, frame: np.ndarray) -> list[Fish]:
+        if frame.shape[1] != REF_W or frame.shape[0] != REF_H:
+            frame = cv2.resize(frame, (REF_W, REF_H), interpolation=cv2.INTER_AREA)
+        infer = self.cfg["infer"]
+        night = self.night_detector.is_night(frame)
+        fish: list[Fish] = []
+        if self._onnx is not None:
+            try:
+                imgsz = int(infer.get("night_imgsz" if night else "imgsz", infer.get("imgsz", 1280)))
+                conf = float(infer.get("night_conf" if night else "conf", infer.get("conf", 0.35)))
+                roi = self.cfg["fish"].get("roi", [0, 0, REF_W, REF_H])
+                fish = self._filter_fish(
+                    self._onnx.detect_roi(frame, tuple(int(v) for v in roi), imgsz, conf)
+                )
+            except Exception as exc:
+                self.log(f"ONNX 鱼影检测异常，回退 PyTorch：{type(exc).__name__}: {exc}")
+                self._onnx = None
+                try:
+                    self._init_torch()
+                except Exception as exc2:
+                    self.log(f"PyTorch 回退初始化失败：{exc2}")
+                    return []
+        if self._onnx is None and self._torch_model is not None:
+            try:
+                fish = self._detect_torch(frame, night)
+            except Exception as exc:
+                self.log(f"鱼影检测异常：{type(exc).__name__}: {exc}")
+                fish = []
         if not fish and self.night_detector.enabled and night:
-            fallback = self.night_detector.detect(frame)
+            fallback = self._filter_fish(self.night_detector.detect(frame))
             if fallback:
                 fish = fallback
                 now = time.monotonic()
@@ -898,7 +1399,6 @@ class FishDetector:
                         f"YOLO 在夜景下未检出鱼，夜间轮廓备用检测补充 {len(fallback)} 条候选"
                     )
                     self._last_fallback_log = now
-        fish.sort(key=lambda f: -f.conf)
         return fish
 
 
@@ -1030,6 +1530,15 @@ def _dist_point_box(px: float, py: float, box: CharBox) -> float:
     return math.hypot(dx, dy)
 
 
+def in_aim_ui_zone(center: tuple[float, float], cfg: dict) -> bool:
+    """鱼钩圈/瞄准图标不应出现在 HUD 区域。"""
+    x, y = float(center[0]), float(center[1])
+    for zone in cfg.get("aim", {}).get("aim_ui_zones", []):
+        if len(zone) >= 4 and zone[0] <= x <= zone[2] and zone[1] <= y <= zone[3]:
+            return True
+    return False
+
+
 def ring_metrics(
     frame: np.ndarray,
     center: tuple[float, float],
@@ -1040,6 +1549,8 @@ def ring_metrics(
     aim_cfg = cfg["aim"]
     half = int(aim_cfg.get("window_half", 160))
     cx, cy = int(round(center[0])), int(round(center[1]))
+    if in_aim_ui_zone((cx, cy), cfg):
+        return RingInfo((cx, cy), "none", 0, 0, 0.0)
     h, w = frame.shape[:2]
     x0, y0 = max(0, cx - half), max(0, cy - half)
     x1, y1 = min(w, cx + half), min(h, cy + half)
@@ -1057,6 +1568,12 @@ def ring_metrics(
         lm = line_mask[y0:y1, x0:x1]
         white[lm > 0] = 0
         pink[lm > 0] = 0
+    # 人物固定在画面正中；亮色头发/衣服会混进鱼钩圈的椭圆拟合，先排除。
+    char = fixed_character(cfg)
+    lx0, ly0 = max(0, char.x - x0), max(0, char.y - y0)
+    lx1, ly1 = min(crop.shape[1], char.x + char.w - x0), min(crop.shape[0], char.y + char.h - y0)
+    if lx1 > lx0 and ly1 > ly0:
+        white[ly0:ly1, lx0:lx1] = 0
     n, labels, stats, _ = cv2.connectedComponentsWithStats(white, 8)
     pts = []
     for i in range(1, n):
@@ -1066,28 +1583,57 @@ def ring_metrics(
     white_count = int(sum(len(p) for p in pts))
     pink_count = int((pink > 0).sum())
     coverage = 0.0
+    ring_band_frac = 0.0
+    inner_fill = 1.0
     axes: tuple[float, float] | None = None
+    fitted_center: tuple[int, int] | None = None
     if white_count >= 100:
         points = np.concatenate(pts).astype(np.float32)
-        try:
-            (ex, ey), (ew, eh), angle = cv2.fitEllipse(points)
+        ellipse_points = points
+        fit_ok = False
+        ex = ey = ew = eh = angle = theta = a = b = rr = None
+        # 两轮拟合：第一轮剔除水面高光等离群白点，再用内点重拟合，避免真实白圈被污染。
+        for pass_idx in range(2):
+            try:
+                (ex, ey), (ew, eh), angle = cv2.fitEllipse(ellipse_points)
+            except cv2.error:
+                break
             a, b = ew / 2.0, eh / 2.0
-            if a > 5 and b > 5:
-                theta = math.radians(angle)
-                dx = points[:, 0] - ex
-                dy = points[:, 1] - ey
-                rx = dx * math.cos(theta) + dy * math.sin(theta)
-                ry = -dx * math.sin(theta) + dy * math.cos(theta)
-                rr = np.sqrt((rx / a) ** 2 + (ry / b) ** 2)
-                sel = (rr > 0.72) & (rr < 1.28)
-                if int(sel.sum()) > 20:
-                    angs = np.degrees(np.arctan2(ry[sel], rx[sel])) % 360
-                    bins = np.zeros(360, dtype=bool)
-                    bins[angs.astype(int) % 360] = True
-                    coverage = float(bins.mean())
-                    axes = (float(ew), float(eh))
-        except cv2.error:
-            pass
+            if a <= 5 or b <= 5:
+                break
+            theta = math.radians(angle)
+            dx = ellipse_points[:, 0] - ex
+            dy = ellipse_points[:, 1] - ey
+            rx = dx * math.cos(theta) + dy * math.sin(theta)
+            ry = -dx * math.sin(theta) + dy * math.cos(theta)
+            rr = np.sqrt((rx / a) ** 2 + (ry / b) ** 2)
+            if pass_idx == 0:
+                inliers = (rr > 0.55) & (rr < 1.45)
+                if 30 <= int(inliers.sum()) < len(ellipse_points):
+                    ellipse_points = ellipse_points[inliers]
+                    continue
+            fit_ok = True
+            break
+        if fit_ok and rr is not None and None not in (ex, ey, ew, eh, theta, a, b):
+            fitted_center = (int(round(x0 + ex)), int(round(y0 + ey)))
+            sel = (rr > 0.65) & (rr < 1.35)
+            ring_band_frac = float(sel.mean())
+            if int(sel.sum()) > 20:
+                angs = np.degrees(np.arctan2(ry[sel], rx[sel])) % 360
+                bins = np.zeros(360, dtype=bool)
+                bins[angs.astype(int) % 360] = True
+                coverage = float(bins.mean())
+                axes = (float(ew), float(eh))
+            # 实线白圈中心必须是空的；背景亮色/沙子/白衣会填满椭圆内部，不能算白圈。
+            yy, xx = np.mgrid[0:crop.shape[0], 0:crop.shape[1]]
+            ddx = xx - ex
+            ddy = yy - ey
+            rrx = ddx * math.cos(theta) + ddy * math.sin(theta)
+            rry = -ddx * math.sin(theta) + ddy * math.cos(theta)
+            rrmap = np.sqrt((rrx / a) ** 2 + (rry / b) ** 2)
+            inner = rrmap < 0.45
+            inner_area = int(inner.sum())
+            inner_fill = float(((white > 0) & inner).sum()) / max(1, inner_area)
     min_white = int(aim_cfg.get("min_white", 150))
     pink_min = int(aim_cfg.get("pink_min", 250))
     solid_cov = float(aim_cfg.get("solid_coverage", 0.82))
@@ -1099,15 +1645,25 @@ def ring_metrics(
             <= ratio
             <= float(aim_cfg.get("ring_ratio_max", 2.0))
         )
+    ring_shape_ok = (
+        ring_band_frac >= float(aim_cfg.get("ring_band_frac_min", 0.50))
+        and inner_fill <= float(aim_cfg.get("ring_inner_fill_max", 0.16))
+    )
     if pink_count >= pink_min and white_count < 300:
         state = "invalid"
-    elif white_count >= min_white and coverage >= solid_cov and axes and ring_ratio_ok and max(axes) >= 100:
+    elif (
+        white_count >= min_white and coverage >= solid_cov and axes
+        and ring_ratio_ok and max(axes) >= 100 and ring_shape_ok
+    ):
         state = "has_fish"
-    elif white_count >= min_white and coverage >= 0.30 and axes and ring_ratio_ok and max(axes) >= 80:
+    elif (
+        white_count >= min_white and coverage >= 0.30 and axes
+        and ring_ratio_ok and max(axes) >= 80 and ring_shape_ok
+    ):
         state = "valid"
     else:
         state = "none"
-    return RingInfo((cx, cy), state, white_count, pink_count, coverage, axes)
+    return RingInfo(fitted_center or (cx, cy), state, white_count, pink_count, coverage, axes)
 
 
 def find_pink_ring_center(frame: np.ndarray, cfg: dict) -> tuple[tuple[float, float], RingInfo] | None:
@@ -1188,6 +1744,8 @@ def choose_hook_endpoint(
 # 咬钩图标（照搬 BetterPP 的模板匹配）
 # ---------------------------------------------------------------------------
 class BiteDetector:
+    """咬钩图标检测：只在中央 ROI 内做低频半分辨率模板匹配，模板缩放预先算好。"""
+
     def __init__(self, cfg: dict):
         self.cfg = cfg
         path = Path(cfg["bite"].get("template", "bite_hook.png"))
@@ -1196,15 +1754,35 @@ class BiteDetector:
         self.template = imread_unicode(path)
         self.threshold = float(cfg["bite"].get("threshold", 0.80))
         self.scales = [float(x) for x in cfg["bite"].get("scales", [0.72, 0.75, 0.78])]
-
-    def detect(self, frame: np.ndarray) -> tuple[float, tuple[int, int, int, int]] | None:
-        target_w = 960
-        factor = target_w / frame.shape[1]
-        small = cv2.resize(frame, (target_w, int(round(frame.shape[0] * factor))),
-                           interpolation=cv2.INTER_AREA)
-        best: tuple[float, tuple[int, int], int, int] | None = None
+        self.factor = 0.5
+        self._small_templates: list[np.ndarray] = []
         for scale in self.scales:
-            tpl = cv2.resize(self.template, None, fx=scale * factor, fy=scale * factor)
+            tpl = cv2.resize(
+                self.template, None, fx=scale * self.factor, fy=scale * self.factor,
+                interpolation=cv2.INTER_AREA,
+            )
+            if tpl.shape[0] >= 4 and tpl.shape[1] >= 4:
+                self._small_templates.append(tpl)
+
+    def detect(
+        self, frame: np.ndarray, roi: list[int] | tuple[int, int, int, int] | None = None
+    ) -> tuple[float, tuple[int, int, int, int]] | None:
+        if roi is None:
+            roi = self.cfg["bite"].get("roi", [0, 0, REF_W, REF_H])
+        h, w = frame.shape[:2]
+        x0 = max(0, min(w - 1, int(roi[0])))
+        y0 = max(0, min(h - 1, int(roi[1])))
+        x1 = max(x0 + 1, min(w, int(roi[2])))
+        y1 = max(y0 + 1, min(h, int(roi[3])))
+        crop = frame[y0:y1, x0:x1]
+        small = cv2.resize(
+            crop,
+            (max(1, int(round((x1 - x0) * self.factor))),
+             max(1, int(round((y1 - y0) * self.factor)))),
+            interpolation=cv2.INTER_AREA,
+        )
+        best: tuple[float, tuple[int, int], int, int] | None = None
+        for tpl in self._small_templates:
             if tpl.shape[0] >= small.shape[0] or tpl.shape[1] >= small.shape[1]:
                 continue
             result = cv2.matchTemplate(small, tpl, cv2.TM_CCOEFF_NORMED)
@@ -1213,10 +1791,14 @@ class BiteDetector:
                 best = (float(max_val), max_loc, tpl.shape[1], tpl.shape[0])
         if best is None or best[0] < self.threshold:
             return None
-        score, (x, y), tw, th = best
-        inv = 1.0 / factor
-        return score, (int(round(x * inv)), int(round(y * inv)),
-                       int(round(tw * inv)), int(round(th * inv)))
+        score, (lx, ly), tw, th = best
+        inv = 1.0 / self.factor
+        return score, (
+            int(round(x0 + lx * inv)),
+            int(round(y0 + ly * inv)),
+            int(round(tw * inv)),
+            int(round(th * inv)),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1320,15 +1902,181 @@ class Stats:
     aim_failures: int = 0
     turn_failures: int = 0
     scan_rounds: int = 0
+    release_latencies: list[float] = field(default_factory=list)
+    bite_latencies: list[float] = field(default_factory=list)
+    aim_steps: int = 0
+
+    @staticmethod
+    def _pct(values: list[float], p: float) -> float:
+        if not values:
+            return 0.0
+        ordered = sorted(values)
+        idx = min(len(ordered) - 1, max(0, int(round((len(ordered) - 1) * p))))
+        return ordered[idx]
 
     def summary(self) -> str:
         elapsed = (time.monotonic() - self.started_at) / 60.0
-        return (
+        text = (
             f"运行 {elapsed:.1f} 分钟，抛竿 {self.casts} 次，咬钩 {self.bites} 次，"
-            f"上鱼 {self.catches} 次，等咬钩超时 {self.timeouts} 次，"
+            f"收竿 {self.catches} 次，等咬钩超时 {self.timeouts} 次，"
             f"对准/抛竿失败 {self.aim_failures} 次，转向失败 {self.turn_failures} 次，"
             f"扫描 {self.scan_rounds} 轮"
         )
+        if self.release_latencies:
+            text += (
+                f"，白圈→松手 p50={self._pct(self.release_latencies, 0.5):.0f}ms"
+                f"/p95={self._pct(self.release_latencies, 0.95):.0f}ms"
+            )
+        if self.bite_latencies:
+            text += (
+                f"，咬钩识别 p50={self._pct(self.bite_latencies, 0.5):.0f}ms"
+                f"/p95={self._pct(self.bite_latencies, 0.95):.0f}ms"
+            )
+        return text
+
+
+class FishWorker:
+    """后台鱼影检测线程：以 infer.interval 秒为周期检测最新帧，结果带帧时间戳发布。"""
+
+    def __init__(self, detector: FishDetector, hub: CaptureHub, cfg: dict, logger: Logger):
+        self.detector = detector
+        self.hub = hub
+        self.cfg = cfg
+        self.log = logger
+        self.interval = max(0.10, float(cfg["infer"].get("interval", 0.33)))
+        self._cond = threading.Condition()
+        self._result_fish: list[Fish] = []
+        self._result_ts = 0.0
+        self._result_seq = -1
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="FishWorker", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+
+    def _run(self) -> None:
+        last_seq = -1
+        while not self._stop.is_set():
+            info = self.hub.wait_newer(after_seq=last_seq, timeout=0.25)
+            if self._stop.is_set():
+                break
+            if info is None:
+                self._stop.wait(0.03)
+                continue
+            frame, ts, seq = info
+            if seq == last_seq:
+                self._stop.wait(0.02)
+                continue
+            last_seq = seq
+            t0 = time.monotonic()
+            try:
+                fish = self.detector.detect(frame)
+            except Exception as exc:
+                self.log(f"后台鱼影检测异常：{type(exc).__name__}: {exc}")
+                fish = []
+            with self._cond:
+                self._result_fish = fish
+                self._result_ts = ts
+                self._result_seq = seq
+                self._cond.notify_all()
+            elapsed = time.monotonic() - t0
+            if elapsed < self.interval:
+                self._stop.wait(self.interval - elapsed)
+
+    def latest(self) -> tuple[list[Fish], float, int] | None:
+        with self._cond:
+            if self._result_seq < 0:
+                return None
+            return list(self._result_fish), self._result_ts, self._result_seq
+
+    def wait_result(self, min_ts: float, timeout: float = 0.85) -> tuple[list[Fish], float]:
+        """等到时间戳不早于 min_ts 的检测结果；超时则返回当前最新结果。"""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            while not self._stop.is_set():
+                if self._result_seq >= 0 and self._result_ts >= min_ts:
+                    return list(self._result_fish), self._result_ts
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return list(self._result_fish), self._result_ts
+                self._cond.wait(min(remaining, 0.05))
+            return list(self._result_fish), self._result_ts
+
+
+_BUSY_STATES = {
+    "AIM_LOCK",
+    "CAST_AIM",
+    "CAST_VERIFY",
+    "WAIT_BITE",
+    "REEL",
+    "SETTLE",
+}
+
+
+class StateWriter:
+    """把定点钓鱼当前状态写给主程序，供自动投喂做输入仲裁。"""
+
+    def __init__(self, path: Path, logger: Logger):
+        self.path = path
+        self.log = logger
+        self._seq = 0
+        self._last_state = "IDLE"
+        self._last_busy = False
+        self._lock = threading.Lock()
+        self._hb_stop = threading.Event()
+        self._hb_thread: threading.Thread | None = None
+
+    def write(self, state: str, busy: bool | None = None) -> None:
+        if busy is None:
+            busy = state in _BUSY_STATES
+        with self._lock:
+            self._seq += 1
+            self._last_state = state
+            self._last_busy = bool(busy)
+            payload = {
+                "pid": os.getpid(),
+                "state": state,
+                "busy": bool(busy),
+                "seq": self._seq,
+                "updated_at": time.time(),
+            }
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_name(self.path.name + ".tmp")
+                tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+    def start_heartbeat(self, interval: float = 0.5) -> None:
+        if self._hb_thread is not None and self._hb_thread.is_alive():
+            return
+        self._hb_stop.clear()
+
+        def beat():
+            while not self._hb_stop.wait(interval):
+                self.write(self._last_state, self._last_busy)
+
+        self._hb_thread = threading.Thread(target=beat, name="StateHeartbeat", daemon=True)
+        self._hb_thread.start()
+
+    def stop_heartbeat(self) -> None:
+        self._hb_stop.set()
+        if self._hb_thread is not None:
+            self._hb_thread.join(timeout=1.0)
+            self._hb_thread = None
 
 
 class AutoFisher:
@@ -1336,9 +2084,10 @@ class AutoFisher:
         self.cfg = cfg
         self.args = args
         self.log = logger
-        self.capture = GameCapture(cfg)
+        self.capture = CaptureHub(cfg, logger)
         self.controller = GameController(cfg)
         self.fish_detector = FishDetector(cfg, logger)
+        self.fish_worker = FishWorker(self.fish_detector, self.capture, cfg, logger)
         self.bite_detector = BiteDetector(cfg)
         self.icon_detector = AimIconDetector(cfg, logger)
         self.stop_event = threading.Event()
@@ -1350,8 +2099,27 @@ class AutoFisher:
         self._log_path = logger.path
         stop_file = getattr(args, "stop_file", None)
         self.stop_file = Path(stop_file) if stop_file else None
+        state_name = str(cfg.get("state_file", "auto_fish_state.json") or "")
+        self.state_path = (ROOT / state_name) if state_name else None
+        self.state_writer = StateWriter(self.state_path, logger) if self.state_path else None
+        self._state = "IDLE"
+        self.gain_x = 1.0
+        self.gain_y = 1.0
+        self.gain_samples = 0
+        self._turn_since_cast = 0.0
+        self._worker_started = False
+        self._camera_locked = False
+        self._aim_saw_ui = False
+        self._aim_release_ts = 0.0
 
     # -- 基础 --------------------------------------------------------------
+    def _set_state(self, state: str) -> None:
+        self._state = state
+        if self.state_writer is not None:
+            self.state_writer.write(state)
+        if getattr(self.args, "debug", False):
+            self.log(f"[state] {state}")
+
     def _sleep(self, seconds: float) -> bool:
         return not self.stop_event.wait(max(0.0, seconds))
 
@@ -1370,9 +2138,6 @@ class AutoFisher:
         self.log(f"游戏不在前台，暂不执行{what}；请把游戏窗口切到前台")
         return False
 
-    def _grab(self) -> np.ndarray:
-        return self.capture.grab()
-
     def _start_hotkey(self) -> None:
         def monitor():
             while not self.stop_event.is_set():
@@ -1385,8 +2150,7 @@ class AutoFisher:
                     return
                 time.sleep(0.05)
 
-        t = threading.Thread(target=monitor, daemon=True)
-        t.start()
+        threading.Thread(target=monitor, daemon=True).start()
 
     def _start_stopfile_watch(self) -> None:
         if self.stop_file is None:
@@ -1419,7 +2183,6 @@ class AutoFisher:
         return False
 
     def _update_char(self, frame: np.ndarray | None = None) -> CharBox:
-        # 人物固定在“游戏窗口客户区画面”的正中央，不是显示器屏幕中心。
         self.char_box = fixed_character(self.cfg)
         self.char_anchor = [self.char_box.cx, self.char_box.cy]
         return self.char_box
@@ -1428,9 +2191,39 @@ class AutoFisher:
         return float(self.char_box.cx) if self.char_box is not None else REF_W / 2.0
 
     def _is_in_front(self, fish: Fish) -> bool:
-        """粗略判断鱼是否在人物前方（屏幕上在人物上半身以上）。"""
         limit = float(self.cfg["character"].get("front_y_limit", REF_H * 0.58))
         return fish.cy < limit
+
+    # -- 增益自标定 --------------------------------------------------------
+    def _update_gain(
+        self,
+        sent_ref_x: float,
+        observed_ref_x: float | None,
+        sent_ref_y: float,
+        observed_ref_y: float | None,
+    ) -> None:
+        changed = False
+        if observed_ref_x is not None and abs(sent_ref_x) >= 35.0 and abs(observed_ref_x) >= 8.0:
+            if sent_ref_x * observed_ref_x > 0:
+                ratio = observed_ref_x / sent_ref_x
+                if 0.4 <= ratio <= 2.5:
+                    new_gain = 0.55 * self.gain_x + 0.45 * ratio
+                    self.gain_x = max(0.45, min(2.2, new_gain))
+                    changed = True
+        if observed_ref_y is not None and abs(sent_ref_y) >= 35.0 and abs(observed_ref_y) >= 8.0:
+            if sent_ref_y * observed_ref_y > 0:
+                ratio = observed_ref_y / sent_ref_y
+                if 0.4 <= ratio <= 2.5:
+                    new_gain = 0.55 * self.gain_y + 0.45 * ratio
+                    self.gain_y = max(0.45, min(2.2, new_gain))
+                    changed = True
+        if changed:
+            self.gain_samples += 1
+            if self.gain_samples in (1, 5) or getattr(self.args, "debug", False):
+                self.log(
+                    f"瞄准增益自标定：gain_x={self.gain_x:.2f}, gain_y={self.gain_y:.2f}"
+                    f"（样本 {self.gain_samples}）"
+                )
 
     # -- 选鱼 --------------------------------------------------------------
     def _choose_target(self, fish: list[Fish], require_front: bool = True) -> Fish | None:
@@ -1458,13 +2251,21 @@ class AutoFisher:
                 best = f
         return best
 
-    # -- 找鱼 --------------------------------------------------------------
-    def _find_centered_fish(self, fish: list[Fish]) -> Fish | None:
-        """始终朝同一方向旋转，直到有鱼影进入人物正前方。
+    def _reacquire_fish(self, frame: np.ndarray, target: Fish) -> Fish | None:
+        fish = self.fish_detector.detect(frame)
+        best = self._match_fish(fish, target, 180, 180)
+        if best is not None:
+            return best
+        if not fish:
+            return None
+        return min(fish, key=lambda f: math.hypot(f.cx - target.cx, f.cy - target.cy))
 
-        连续转满 360° 仍未发现任何鱼影时，直接停止整个定点钓鱼任务。
-        360° 用鼠标水平位移量换算，可在 scan.full_turn_px 里调节。
-        """
+    # -- 扫描找鱼 ----------------------------------------------------------
+    def _scan_for_target(self) -> Fish | None:
+        if self._camera_locked:
+            self.log("当前处于抛竿/等待咬钩流程，禁止转动视角")
+            return None
+        self._set_state("SCAN")
         turn = self.cfg["turn"]
         scan = self.cfg["scan"]
         tol = float(turn.get("tolerance_px", 28))
@@ -1472,29 +2273,32 @@ class AutoFisher:
         coarse = max(1, int(scan.get("mouse_dx", 100)))
         fine = max(1, int(scan.get("fine_mouse_dx", 25)))
         fine_zone = max(0.0, float(scan.get("fine_zone_px", 260)))
-        full_turn = max(1.0, float(scan.get("full_turn_px", 5040)))
+        max_turn = max(1.0, float(scan.get("max_turn_px", 6300)))
         settle = max(0.0, float(scan.get("settle", 0.12)))
         duration = float(scan.get("duration", 0.0))
-        rotated_without_fish = 0.0
+        detect_wait = max(0.2, float(scan.get("detect_wait", 0.85)))
+
+        # 取一份当前视角的检测结果
+        fish, det_ts = self.fish_worker.wait_result(0.0, max(1.0, detect_wait))
+        last_move_ts = 0.0
         while not self.stop_event.is_set():
+            self._update_char()
+            if last_move_ts > 0.0 and det_ts < last_move_ts:
+                fish, det_ts = self.fish_worker.wait_result(last_move_ts, detect_wait)
+                if det_ts < last_move_ts:
+                    if not self._sleep(0.05):
+                        return None
+                    continue
             char_x = self._char_x()
             candidates = [
                 f for f in fish
                 if self._is_in_front(f) and not self._is_blacklisted(f)
             ]
             if candidates:
-                centered = [
-                    f for f in candidates
-                    if abs(f.cx - char_x) <= tol
-                ]
+                centered = [f for f in candidates if abs(f.cx - char_x) <= tol]
                 if centered:
                     return min(centered, key=lambda f: abs(f.cx - char_x))
-                # 只追“扫描方向上前方”的鱼；已经在另一侧的鱼不回头找，
-                # 继续同向旋转一圈自然会再次遇到它。
-                ahead = [
-                    f for f in candidates
-                    if (f.cx - char_x) * direction > 0
-                ]
+                ahead = [f for f in candidates if (f.cx - char_x) * direction > 0]
                 if ahead:
                     nearest = min(ahead, key=lambda f: abs(f.cx - char_x))
                     step = fine if abs(nearest.cx - char_x) <= fine_zone else coarse
@@ -1502,247 +2306,341 @@ class AutoFisher:
                     step = coarse
             else:
                 step = coarse
+            if self._turn_since_cast + step > max_turn:
+                self.stats.scan_rounds += 1
+                self.log(
+                    f"连续旋转超过一圈（{self._turn_since_cast + step:.0f}px）仍未成功抛竿，"
+                    "停止任务"
+                )
+                self.stop_event.set()
+                return None
             if not self._ensure_foreground("扫描视角"):
                 if not self._sleep(0.2):
                     return None
                 continue
             self.controller.move_rel(int(direction * step), 0, duration=duration)
-            rotated_without_fish += float(step)
+            self._turn_since_cast += float(step)
             if not self._sleep(settle):
                 return None
-            frame = self._grab()
-            self._update_char(frame)
-            fish = self.fish_detector.detect(frame)
-            if fish:
-                # 这一圈里见到过鱼影，就重新开始累计“无鱼旋转量”。
-                rotated_without_fish = 0.0
-                continue
-            if rotated_without_fish >= full_turn:
-                self.stats.scan_rounds += 1
-                self.log("连续旋转 360° 未发现鱼影，停止任务")
-                self.stop_event.set()
-                return None
+            last_move_ts = time.monotonic()
         return None
 
-    # -- 抛竿 --------------------------------------------------------------
-    def _log_cast_release(
-        self, ring_center: tuple[float, float], target: Fish
-    ) -> None:
+    # -- 白圈轮询 ----------------------------------------------------------
+    def _poll_solid_ring(
+        self,
+        center: tuple[float, float],
+        timeout: float,
+        frame_hint: np.ndarray | None = None,
+        ts_hint: float = 0.0,
+        seq_hint: int = -1,
+    ) -> tuple[bool, np.ndarray | None, float, int, RingInfo | None]:
+        """用 CaptureHub 最新帧高频判断实线白圈；不截图、不跑 YOLO/引导线/模板。"""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        last_frame = frame_hint
+        last_ts = ts_hint
+        last_seq = seq_hint
+        last_info: RingInfo | None = None
+        probe_center = (float(center[0]), float(center[1]))
+        while not self.stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 and last_frame is not None:
+                break
+            wait_for = min(0.02, max(0.0, remaining)) if remaining > 0 else 0.0
+            got = self.capture.wait_newer(after_seq=last_seq, timeout=wait_for)
+            if got is None:
+                if remaining <= 0:
+                    break
+                if not self._sleep(0.005):
+                    break
+                continue
+            frame, ts, seq = got
+            if seq != last_seq:
+                last_frame, last_ts, last_seq = frame, ts, seq
+                info = ring_metrics(frame, probe_center, self.cfg)
+                if info.state != "none":
+                    last_info = info
+                    # 用拟合出的真实圆心修正下一帧的搜索中心
+                    if info.axes is not None:
+                        probe_center = (float(info.center[0]), float(info.center[1]))
+                if info.state == "has_fish":
+                    return True, frame, ts, seq, info
+            if remaining <= 0:
+                break
+        return False, last_frame, last_ts, last_seq, last_info
+
+    # -- 瞄准与抛竿 --------------------------------------------------------
+    def _log_cast_release(self, ring_center: tuple[float, float], target: Fish) -> None:
         self.log(
             f"范围有鱼（实线白圈），松开抛竿（鱼钩圈 {ring_center[0]:.0f},{ring_center[1]:.0f}，"
             f"目标 {target.cx:.0f},{target.cy:.0f}）"
         )
 
-    def _poll_solid_ring(
-        self, center: tuple[float, float], timeout: float
-    ) -> tuple[bool, np.ndarray | None, RingInfo | None]:
-        """鼠标移动后高频轮询白圈：一旦变成实线白圈立即返回，省去引导线/图标匹配耗时。"""
-        deadline = time.monotonic() + max(0.0, float(timeout))
-        last_frame: np.ndarray | None = None
-        while not self.stop_event.is_set():
-            last_frame = self._grab()
-            self._update_char(last_frame)
-            info = ring_metrics(last_frame, center, self.cfg)
-            if info.state == "has_fish":
-                return True, last_frame, info
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            if not self._sleep(min(0.01, remaining)):
-                break
-        return False, last_frame, None
-
-    def _aim_and_cast(self, target: Fish, frame: np.ndarray) -> bool:
+    def _aim_and_cast(
+        self, target: Fish, frame: np.ndarray, frame_ts: float, frame_seq: int
+    ) -> tuple[bool, float]:
         aim = self.cfg["aim"]
         cast_cfg = self.cfg["cast"]
         tol = float(aim.get("tolerance_px", 30))
         max_steps = int(aim.get("max_steps", 18))
         step_wait = float(aim.get("step_wait", 0.11))
         max_step = float(aim.get("max_step_px", 280))
-        duration = float(aim.get("mouse_duration", 0.08))
         settle_retries = int(aim.get("settle_retries", 4))
         settle_poll = float(aim.get("settle_poll", 0.12))
         release_poll = max(step_wait, float(aim.get("release_poll", 0.14)))
         stall_limit = int(cast_cfg.get("stall_limit", 4))
+        max_none_waits = max(6, int(aim.get("max_none_waits", 18)))
+        self._aim_saw_ui = False
+        self._aim_release_ts = 0.0
         if not self._ensure_foreground("抛竿"):
-            return False
+            return False, 0.0
+        self._set_state("CAST_AIM")
         self.controller.mouse_down("left")
         success = False
+        release_ts = 0.0
+        hit_frame_ts = 0.0
         last_err: float | None = None
         stall = 0
-        ok_state_retries = 0
+        ok_retries = 0
         none_waits = 0
         last_hook: tuple[float, float] | None = None
         try:
-            if not self._sleep(0.10):
-                return False
-            cur_frame = self._grab()
+            if not self._sleep(0.08):
+                return False, 0.0
+            got = self.capture.wait_after(time.monotonic(), timeout=0.3)
+            if got is None:
+                got = self.capture.latest()
+            if got is None:
+                self.log("截屏失败：没有可用画面")
+                return False, 0.0
+            cur_frame, cur_ts, cur_seq = got
             self._update_char(cur_frame)
             for step in range(max_steps):
                 if self.stop_event.is_set():
-                    return False
-                # 低延迟快路径：先只看已知鱼钩圈附近是否已是实线白圈，命中立刻松开左键。
+                    return False, 0.0
+                # 先跟到最新帧，避免上一轮慢检测留下的旧画面参与白圈判断
+                fresh = self.capture.latest()
+                if fresh is not None and fresh[2] != cur_seq and fresh[1] > cur_ts:
+                    cur_frame, cur_ts, cur_seq = fresh
+                # 用后台慢速检测结果更新目标位置（不阻塞瞄准）
+                latest = self.fish_worker.latest()
+                if latest is not None and latest[1] >= cur_ts - 0.8:
+                    matched = self._match_fish(latest[0], target, 260, 220)
+                    if matched is not None:
+                        target = matched
+                ring_info: RingInfo | None = None
+                ring_center: tuple[float, float] | None = None
+                line: AimLine | None = None
+                # 快路径：只看上一帧真实鱼钩圈附近是否已经变成实线白圈
                 if last_hook is not None:
-                    quick_info = ring_metrics(cur_frame, last_hook, self.cfg)
-                    if quick_info.state == "has_fish":
-                        self._log_cast_release(last_hook, target)
+                    quick = ring_metrics(cur_frame, last_hook, self.cfg)
+                    if quick.state == "has_fish":
+                        ring_center = (float(quick.center[0]), float(quick.center[1]))
+                        self._log_cast_release(ring_center, target)
+                        release_ts = time.monotonic()
+                        hit_frame_ts = cur_ts
                         success = True
                         break
-                line = detect_aim_line(cur_frame, self.cfg)
-                ring_info: RingInfo | None = None
-                hook_pt: tuple[float, float] | None = None
-                ring_center: tuple[float, float] | None = None
-                hints: list[tuple[float, float]] = []
-                if line is not None:
-                    hints.extend([line.p1, line.p2])
-                if last_hook is not None:
-                    hints.append(last_hook)
-                icon_match = (
-                    self.icon_detector.find(cur_frame, hints)
-                    if hints
-                    else self.icon_detector.find(cur_frame, None)
-                )
-                fallback = None
-                if icon_match is None and line is None:
-                    fallback = find_pink_ring_center(cur_frame, self.cfg)
-                    if fallback is None:
-                        # 兜底用半分辨率全屏 icon 匹配，避免全尺寸多尺度匹配耗时约 1 秒。
-                        icon_match = self.icon_detector.find(cur_frame, None, downscale=0.5)
-                if icon_match is not None:
-                    kind, score, center = icon_match
-                    hook_pt = center
-                    if kind == "hook":
-                        last_hook = center
-                    if line is not None:
-                        d1 = math.hypot(line.p1[0] - center[0], line.p1[1] - center[1])
-                        d2 = math.hypot(line.p2[0] - center[0], line.p2[1] - center[1])
-                        char_end = line.p2 if d1 < d2 else line.p1
-                        self.char_anchor = list(char_end)
-                    if kind == "star":
-                        ring_info = RingInfo(
-                            (int(round(center[0])), int(round(center[1]))),
-                            "invalid", 0, 0, 0.0,
-                        )
-                    else:
-                        ring_info = ring_metrics(
-                            cur_frame, center, self.cfg, line.mask if line is not None else None
-                        )
-                    if self.args.debug:
-                        self.log(f"图标识别：{kind} 匹配度 {score:.2f} 中心 ({center[0]:.0f},{center[1]:.0f})")
-                elif line is not None:
-                    hook_pt, char_end, ring_info = choose_hook_endpoint(
-                        cur_frame, line, self.char_box, self.cfg, target
-                    )
-                    self.char_anchor = list(char_end)
-                else:
-                    if fallback is None:
-                        fallback = find_pink_ring_center(cur_frame, self.cfg)
-                    if fallback is None:
-                        # 可能还没出现鱼钩圈：等一会儿再试
-                        if step < 3:
-                            if not self._sleep(0.10):
-                                return False
-                            cur_frame = self._grab()
-                            self._update_char(cur_frame)
-                            continue
-                        self.log("找不到鱼钩圈/引导线")
-                        break
-                    ring_center, ring_info = fallback
-                    hook_pt = ring_center
                 if ring_info is None:
-                    ring_info = ring_metrics(cur_frame, hook_pt, self.cfg, line.mask if line else None)
-                ring_center = hook_pt
+                    line = detect_aim_line(cur_frame, self.cfg)
+                    if line is not None:
+                        self._aim_saw_ui = True
+                    hints: list[tuple[float, float]] = []
+                    if line is not None:
+                        hints.extend([line.p1, line.p2])
+                    if last_hook is not None:
+                        hints.append(last_hook)
+                    icon_match = None
+                    fallback = None
+                    if line is not None:
+                        # 有红色引导线时先直接用它两端定位，命中白圈时不做模板匹配（省约 80ms）。
+                        hook_pt, char_end, ring_info = choose_hook_endpoint(
+                            cur_frame, line, self.char_box, self.cfg, target
+                        )
+                        if in_aim_ui_zone(hook_pt, self.cfg):
+                            ring_info = None
+                            ring_center = None
+                            none_waits += 1
+                            if none_waits > max_none_waits:
+                                self.log("一直找不到鱼钩圈/引导线，放弃这一钩")
+                                break
+                            if not self._sleep(0.04):
+                                return False, 0.0
+                            continue
+                        ring_center = (float(hook_pt[0]), float(hook_pt[1]))
+                        last_hook = ring_center
+                        self.char_anchor = list(char_end)
+                        if ring_info.state == "none" and hints:
+                            found = self.icon_detector.find(cur_frame, hints)
+                            if found is not None and not in_aim_ui_zone(found[2], self.cfg):
+                                icon_match = found
+                    else:
+                        if hints:
+                            found = self.icon_detector.find(cur_frame, hints)
+                            if found is not None and not in_aim_ui_zone(found[2], self.cfg):
+                                icon_match = found
+                        if icon_match is None:
+                            fb = find_pink_ring_center(cur_frame, self.cfg)
+                            if fb is not None and not in_aim_ui_zone(fb[0], self.cfg):
+                                fallback = fb
+                    if icon_match is not None:
+                        kind, score, center = icon_match
+                        ring_center = (float(center[0]), float(center[1]))
+                        if kind == "hook":
+                            last_hook = ring_center
+                        if line is not None:
+                            d1 = math.hypot(line.p1[0] - center[0], line.p1[1] - center[1])
+                            d2 = math.hypot(line.p2[0] - center[0], line.p2[1] - center[1])
+                            self.char_anchor = list(line.p2 if d1 < d2 else line.p1)
+                        if kind == "star":
+                            ring_info = RingInfo(
+                                (int(round(center[0])), int(round(center[1]))),
+                                "invalid", 0, 0, 0.0,
+                            )
+                        else:
+                            ring_info = ring_metrics(
+                                cur_frame, center, self.cfg,
+                                line.mask if line is not None else None,
+                            )
+                        if getattr(self.args, "debug", False):
+                            self.log(
+                                f"图标识别：{kind} 匹配度 {score:.2f} "
+                                f"中心 ({center[0]:.0f},{center[1]:.0f})"
+                            )
+                    elif line is None and fallback is not None:
+                        ring_center, ring_info = fallback
+                        ring_center = (float(ring_center[0]), float(ring_center[1]))
+                        last_hook = ring_center
+                    elif line is None and ring_info is None:
+                        # 不对整帧做全分辨率模板搜索（耗时约 1 秒，且容易误匹配 HUD 图标）；
+                        # 引导线和粉圈都还没出现时只等下一帧。
+                        none_waits += 1
+                        if none_waits > max_none_waits:
+                            self.log("一直找不到鱼钩圈/引导线，放弃这一钩")
+                            break
+                        if not self._sleep(0.04):
+                            return False, 0.0
+                        continue
+                if ring_info is None:
+                    if ring_center is not None:
+                        self._aim_saw_ui = True
+                    ring_center = ring_center or last_hook or (target.cx, target.cy)
+                    ring_info = ring_metrics(cur_frame, ring_center, self.cfg, line.mask if line else None)
+                # 如果慢速检测期间画面已经更新，必须用最新帧复核白圈状态，防止拿旧帧松手。
+                latest_f = self.capture.latest()
+                if (
+                    ring_center is not None
+                    and ring_info is not None
+                    and ring_info.state in ("valid", "has_fish")
+                    and latest_f is not None
+                    and latest_f[2] != cur_seq
+                    and latest_f[1] > cur_ts + 0.02
+                ):
+                    cur_frame, cur_ts, cur_seq = latest_f
+                    ring_info = ring_metrics(
+                        cur_frame, ring_center, self.cfg,
+                        line.mask if line is not None else None,
+                    )
+                if ring_info.state != "none":
+                    none_waits = 0
+                if ring_info.axes is not None and ring_info.state in ("valid", "has_fish"):
+                    ring_center = (float(ring_info.center[0]), float(ring_info.center[1]))
+                    last_hook = ring_center
+                if ring_info.state == "has_fish":
+                    self._log_cast_release(ring_center, target)
+                    release_ts = time.monotonic()
+                    hit_frame_ts = cur_ts
+                    success = True
+                    break
+                if ring_info.state == "invalid":
+                    self.log("显示无法抛钩（红圈/星形），目标太近/太远/在角度外")
+                    break
+                if ring_info.state == "none":
+                    none_waits += 1
+                    if none_waits > max_none_waits:
+                        self.log("一直找不到白色鱼钩圈，放弃这一钩")
+                        break
+                    hit, f2, t2, s2, info2 = self._poll_solid_ring(
+                        ring_center, max(0.10, release_poll),
+                        cur_frame, cur_ts, cur_seq,
+                    )
+                    if hit:
+                        self._log_cast_release(ring_center, target)
+                        release_ts = time.monotonic()
+                        hit_frame_ts = t2
+                        success = True
+                        break
+                    if f2 is not None:
+                        cur_frame, cur_ts, cur_seq = f2, t2, s2
+                    continue
                 ex = target.cx - ring_center[0]
                 ey = target.cy - ring_center[1]
                 err = math.hypot(ex, ey)
-                state = ring_info.state
-                if self.args.debug:
+                if getattr(self.args, "debug", False):
                     self.log(
                         f"瞄准 step={step} 钩=({ring_center[0]:.0f},{ring_center[1]:.0f}) "
-                        f"误差={err:.0f} 状态={state} 白={ring_info.white} 粉={ring_info.pink} "
-                        f"覆盖={ring_info.coverage:.2f} 轴={ring_info.axes}"
+                        f"误差={err:.0f} 状态={ring_info.state} 白={ring_info.white} "
+                        f"粉={ring_info.pink} 覆盖={ring_info.coverage:.2f} 轴={ring_info.axes}"
                     )
-                # 实线白圈（范围有鱼）就立刻松开抛竿；不需要把钩圈中心精确压在目标鱼身上。
-                if state == "has_fish":
-                    success = True
-                    self._log_cast_release(ring_center, target)
-                    break
-                if state == "invalid":
-                    self.log("显示无法抛钩（红圈/星形），目标太近/太远/在角度外")
-                    break
-                if state == "none":
-                    # 圈还没出现/识别不到时不要移动鼠标，避免误把镜头拖动。
-                    none_waits += 1
-                    if none_waits > 8:
-                        self.log("一直找不到白色鱼钩圈，放弃这一钩")
-                        break
-                    hit, polled_frame, _ = self._poll_solid_ring(ring_center, max(0.10, release_poll))
-                    if hit:
-                        self._log_cast_release(ring_center, target)
-                        success = True
-                        break
-                    if polled_frame is not None:
-                        cur_frame = polled_frame
-                    else:
-                        if not self._sleep(0.10):
-                            return False
-                        cur_frame = self._grab()
-                        self._update_char(cur_frame)
-                    continue
                 if err <= tol:
-                    # 虚线“范围无鱼”：可能鱼在游动或假目标，重新看鱼的位置
-                    ok_state_retries += 1
-                    if ok_state_retries <= settle_retries:
-                        hit, polled_frame, _ = self._poll_solid_ring(
-                            ring_center, max(settle_poll, release_poll)
+                    ok_retries += 1
+                    if ok_retries <= settle_retries:
+                        hit, f2, t2, s2, info2 = self._poll_solid_ring(
+                            ring_center, max(settle_poll, release_poll),
+                            cur_frame, cur_ts, cur_seq,
                         )
                         if hit:
                             self._log_cast_release(ring_center, target)
+                            release_ts = time.monotonic()
+                            hit_frame_ts = t2
                             success = True
                             break
-                        if polled_frame is not None:
-                            cur_frame = polled_frame
-                        else:
-                            if not self._sleep(settle_poll):
-                                return False
-                            cur_frame = self._grab()
-                        self._update_char(cur_frame)
-                        new_target = self._reacquire_fish(cur_frame, target)
-                        if new_target is not None:
-                            target = new_target
+                        if f2 is not None:
+                            cur_frame, cur_ts, cur_seq = f2, t2, s2
+                        # 目标可能在游动：用后台结果刷新
+                        latest = self.fish_worker.latest()
+                        if latest is not None:
+                            matched = self._match_fish(latest[0], target, 240, 200)
+                            if matched is not None:
+                                target = matched
                         continue
                     self.log("对准后仍然是虚线（范围无鱼），放弃这一钩")
                     break
-                # 还没对准：拖动鼠标，让鱼钩圈向鱼靠近
                 dx = ex
                 dy = ey
                 scale = max(abs(dx), abs(dy)) / max_step if max(abs(dx), abs(dy)) > max_step else 1.0
                 dx /= scale
                 dy /= scale
                 sx, sy = self.capture.ref_scale()
-                move_dx = int(round(dx * sx))
-                move_dy = int(round(dy * sy))
-                self.controller.move_rel(move_dx, move_dy, duration=duration)
-                # 预测移动后的新圈心；紧接着高频轮询，白圈一出现立即松开左键抛竿。
+                move_dx = int(round(dx * sx / max(0.45, self.gain_x)))
+                move_dy = int(round(dy * sy / max(0.45, self.gain_y)))
+                sent_ref_x = move_dx / max(sx, 1e-6)
+                sent_ref_y = move_dy / max(sy, 1e-6)
+                prev_center = (float(ring_center[0]), float(ring_center[1]))
+                self.controller.move_rel(move_dx, move_dy)
+                self.stats.aim_steps += 1
                 predicted_center = (
-                    ring_center[0] + move_dx / max(sx, 1e-6),
-                    ring_center[1] + move_dy / max(sy, 1e-6),
+                    prev_center[0] + sent_ref_x * self.gain_x,
+                    prev_center[1] + sent_ref_y * self.gain_y,
                 )
                 last_hook = predicted_center
-                hit, polled_frame, _ = self._poll_solid_ring(predicted_center, release_poll)
+                hit, f2, t2, s2, info2 = self._poll_solid_ring(
+                    predicted_center, release_poll, cur_frame, cur_ts, cur_seq
+                )
                 if hit:
                     self._log_cast_release(predicted_center, target)
+                    release_ts = time.monotonic()
+                    hit_frame_ts = t2
                     success = True
                     break
                 if self.stop_event.is_set():
-                    return False
-                if polled_frame is not None:
-                    cur_frame = polled_frame
-                else:
-                    if not self._sleep(step_wait):
-                        return False
-                    cur_frame = self._grab()
-                    self._update_char(cur_frame)
+                    return False, 0.0
+                if f2 is not None:
+                    cur_frame, cur_ts, cur_seq = f2, t2, s2
+                if info2 is not None and info2.axes is not None and info2.state in ("valid", "has_fish"):
+                    obs_dx = float(info2.center[0]) - prev_center[0]
+                    obs_dy = float(info2.center[1]) - prev_center[1]
+                    self._update_gain(sent_ref_x, obs_dx, sent_ref_y, obs_dy)
+                    last_hook = (float(info2.center[0]), float(info2.center[1]))
                 if last_err is not None and err > last_err - 2.0:
                     stall += 1
                 else:
@@ -1751,38 +2649,95 @@ class AutoFisher:
                     self.log(f"鱼钩圈推不过去（误差 {err:.0f}px，可能超出抛竿范围），放弃")
                     break
                 last_err = err
-            return success
+            else:
+                if not self.stop_event.is_set():
+                    self.log(f"瞄准 {max_steps} 步仍未等到“范围有鱼”白圈，放弃这一钩")
+            if success and getattr(self.args, "debug", False):
+                self.log(
+                    f"瞄准统计：步数={step + 1 if 'step' in locals() else 0} "
+                    f"gain=({self.gain_x:.2f},{self.gain_y:.2f})"
+                )
+            return success, release_ts
         finally:
             self.controller.mouse_up("left")
+            self._aim_release_ts = time.monotonic()
+            if success and hit_frame_ts > 0:
+                latency_ms = max(0.0, (release_ts - hit_frame_ts) * 1000.0)
+                self.stats.release_latencies.append(latency_ms)
+                self.log(f"白圈→松开左键延迟约 {latency_ms:.0f} ms")
 
-    def _reacquire_fish(self, frame: np.ndarray, target: Fish) -> Fish | None:
-        fish = self.fish_detector.detect(frame)
-        best = self._match_fish(fish, target, 180, 180)
-        if best is not None:
-            return best
-        # 没找到附近的鱼就选画面中离目标最近的一条
-        if not fish:
-            return None
-        return min(fish, key=lambda f: math.hypot(f.cx - target.cx, f.cy - target.cy))
-
-    # -- 等待咬钩 / 收竿 ----------------------------------------------------
-    def _wait_bite(self, timeout: float) -> bool:
-        scan = float(self.cfg["cast"].get("bite_scan", 0.04))
-        deadline = time.monotonic() + timeout
-        last_log = time.monotonic()
-        while time.monotonic() < deadline and not self.stop_event.is_set():
-            frame = self._grab()
-            bite = self.bite_detector.detect(frame)
-            if bite is not None:
-                self.log(f"检测到咬钩（匹配度 {bite[0]:.2f}），按住左键 "
-                         f"{float(self.cfg['cast'].get('hold_left_seconds', 4.0)):.1f} 秒")
+    # -- 抛竿确认 / 等待咬钩 / 收竿 -----------------------------------------
+    def _confirm_cast(self, release_ts: float) -> bool:
+        cfg = self.cfg["cast"]
+        wait = max(0.05, float(cfg.get("cast_verify", 0.12)))
+        retries = max(1, int(cfg.get("cast_verify_retries", 2)))
+        for i in range(retries):
+            target_ts = release_ts + wait * (i + 1)
+            got = self.capture.wait_after(target_ts, timeout=max(0.2, wait + 0.2))
+            if got is None:
+                continue
+            frame, ts, seq = got
+            line = detect_aim_line(frame, self.cfg)
+            if line is None:
+                if getattr(self.args, "debug", False):
+                    self.log("抛竿确认：瞄准引导线已消失")
                 return True
-            if time.monotonic() - last_log > 10.0:
-                remain = deadline - time.monotonic()
+            if i < retries - 1:
+                self.controller.mouse_up("left")
+        self.log("抛竿确认：等待画面中仍能看到红色引导线，继续等待咬钩")
+        return False
+
+    def _left_release_casted(self, release_ts: float) -> bool:
+        """瞄准失败后松开左键也可能已经实际抛竿；引导线消失说明已抛出去。"""
+        if release_ts <= 0:
+            return False
+        cfg = self.cfg["cast"]
+        wait = max(0.08, float(cfg.get("cast_verify", 0.12)))
+        for i in range(3):
+            target_ts = release_ts + wait * (i + 1)
+            got = self.capture.wait_after(target_ts, timeout=max(0.2, wait + 0.2))
+            if got is None:
+                continue
+            frame, _, _ = got
+            if detect_aim_line(frame, self.cfg) is None:
+                return True
+        return False
+
+    def _wait_bite(self, timeout: float) -> bool:
+        bite_scan = max(0.01, float(self.cfg["cast"].get("bite_scan", 0.04)))
+        deadline = time.monotonic() + max(0.0, timeout)
+        last_log = time.monotonic()
+        last_seq = -1
+        last_detect = 0.0
+        while time.monotonic() < deadline and not self.stop_event.is_set():
+            remaining = deadline - time.monotonic()
+            got = self.capture.wait_newer(
+                after_seq=last_seq if last_seq >= 0 else None,
+                timeout=min(0.06, max(0.01, remaining)),
+            )
+            if got is None:
+                continue
+            frame, frame_ts, seq = got
+            if seq == last_seq:
+                continue
+            last_seq = seq
+            now = time.monotonic()
+            if now - last_detect < bite_scan:
+                continue
+            bite = self.bite_detector.detect(frame)
+            last_detect = time.monotonic()
+            if bite is not None:
+                latency_ms = max(0.0, (last_detect - frame_ts) * 1000.0)
+                self.stats.bite_latencies.append(latency_ms)
+                self.log(
+                    f"检测到咬钩（匹配度 {bite[0]:.2f}），点按左键收竿"
+                    f"（识别耗时约 {latency_ms:.0f} ms）"
+                )
+                return True
+            if last_detect - last_log > 10.0:
+                remain = deadline - last_detect
                 self.log(f"等待咬钩中，还剩 {remain:.0f} 秒")
-                last_log = time.monotonic()
-            if not self._sleep(scan):
-                return False
+                last_log = last_detect
         return False
 
     def _reel_timeout(self) -> None:
@@ -1802,84 +2757,118 @@ class AutoFisher:
         if not self._ensure_foreground("收竿"):
             self.log("咬钩时游戏不在前台，跳过收竿")
             return False
-        hold = float(cast_cfg.get("hold_left_seconds", 4.0))
-        ok = self.controller.hold_left(hold, self.stop_event)
-        if not ok:
-            return False
+        self._set_state("REEL")
+        mode = str(cast_cfg.get("reel_mode", "tap")).lower()
+        if mode == "hold":
+            hold = float(cast_cfg.get("hold_left_seconds", 4.0))
+            ok = self.controller.hold_left(hold, self.stop_event)
+            if not ok:
+                return False
+            self.log(f"按住左键 {hold:.1f} 秒收竿完成（兼容旧配置）")
+        else:
+            hold = float(cast_cfg.get("reel_tap_hold", 0.08))
+            self.controller.click_left(hold)
+            self.log("点按左键收竿完成（河鱼无需红线/断线确认）")
         self.stats.catches += 1
-        self.log("按住左键收竿完成，等待结算")
+        self._set_state("SETTLE")
         if not self._sleep(float(cast_cfg.get("after_catch", 1.2))):
             return False
         return True
 
     # -- 主循环 ------------------------------------------------------------
     def _run_once(self) -> bool:
-        """返回 True 表示成功上鱼一次。"""
         if self.stop_event.is_set():
             return False
-        try:
-            frame = self._grab()
-        except CaptureError as exc:
-            self.log(f"截屏失败：{exc}")
-            self._sleep(1.0)
+        self._set_state("PRECHECK")
+        latest = self.capture.latest(max_age=1.5)
+        if latest is None:
+            self.log("截屏失败：" + (self.capture.error or "等待游戏画面超时"))
+            self._sleep(0.8)
             return False
-        self._update_char(frame)
-        fish = self.fish_detector.detect(frame)
-        target = self._find_centered_fish(fish)
+        target = self._scan_for_target()
         if target is None:
             return False
         if self.stop_event.is_set():
             return False
-        if not self._ensure_foreground("转向"):
-            return False
-        self.log(
-            f"目标鱼 #{self.stats.casts + 1}：位置 ({target.cx:.0f},{target.cy:.0f})，"
-            f"置信度 {target.conf:.2f}"
-        )
-        if self.args.debug and self.char_box is not None:
+        # 从按 W 转向开始到收竿结束，锁住镜头，只允许瞄准/抛竿流程改鼠标。
+        self._camera_locked = True
+        try:
+            self._set_state("AIM_LOCK")
+            if not self._ensure_foreground("转向"):
+                return False
             self.log(
-                f"人物框=({self.char_box.x},{self.char_box.y},{self.char_box.w},{self.char_box.h})"
+                f"目标鱼 #{self.stats.casts + 1}：位置 ({target.cx:.0f},{target.cy:.0f})，"
+                f"置信度 {target.conf:.2f}"
             )
-        tap_seconds = float(self.cfg["turn"].get("tap_w_seconds", 0.08))
-        self.log("视角已对准，点按一下 W 键转向")
-        self.controller.press_key("w", duration=tap_seconds)
-        # 转向后再找一次目标（人物会小幅前移、鱼也在游）
-        frame = self._grab()
-        self._update_char(frame)
-        fish2 = self.fish_detector.detect(frame)
-        target2 = self._match_fish(fish2, target, 600, 300)
-        if target2 is None:
-            target2 = self._reacquire_fish(frame, target)
-        if target2 is None:
-            self.log("转向后目标鱼不见了，重新找")
+            tap_seconds = float(self.cfg["turn"].get("tap_w_seconds", 0.08))
+            self.log("视角已对准，点按一下 W 键转向")
+            self.controller.press_key("w", duration=tap_seconds)
+            w_ts = time.monotonic()
+            got = self.capture.wait_after(w_ts, timeout=0.5)
+            if got is None:
+                got = self.capture.latest()
+            if got is None:
+                self.log("截屏失败：转向后没有画面")
+                return False
+            frame, frame_ts, frame_seq = got
+            fish2, det_ts = self.fish_worker.wait_result(w_ts, timeout=0.8)
+            if det_ts < w_ts:
+                # 后台结果还没跟上 W 之后的画面：只在这一处同步重检一次
+                fish2 = self.fish_detector.detect(frame)
+            target2 = self._match_fish(fish2, target, 600, 300)
+            if target2 is None:
+                target2 = self._choose_target(fish2, require_front=True)
+            if target2 is None:
+                self.log("转向后目标鱼不见了，重新找")
+                self.stats.turn_failures += 1
+                return False
+            self.log(f"目标鱼现在位于 ({target2.cx:.0f},{target2.cy:.0f})，开始长按左键瞄准")
+            ok, release_ts = self._aim_and_cast(target2, frame, frame_ts, frame_seq)
+            if not ok:
+                if self.stop_event.is_set():
+                    return False
+                self.stats.aim_failures += 1
+                self._blacklist_target(target2)
+                # 长按左键后松开本身就会抛竿；即使没识别到白圈，也不能直接回去转视角，
+                # 否则会变成“抛竿后还在转镜头、鱼咬钩也不提竿”。
+                cast_after_fail = False
+                if self._aim_saw_ui and self._aim_release_ts > 0:
+                    cast_after_fail = self._left_release_casted(self._aim_release_ts)
+                if not cast_after_fail:
+                    self._set_state("RECOVER")
+                    return False
+                release_ts = self._aim_release_ts
+                self.log("瞄准未锁定白圈，但松开左键已实际抛竿；直接等待咬钩，不再转动视角")
+            if self.stop_event.is_set():
+                return False
+            self.stats.casts += 1
+            self._turn_since_cast = 0.0
+            self._set_state("CAST_VERIFY")
+            self._confirm_cast(release_ts)
+            if not self._sleep(float(self.cfg["cast"].get("after_cast", 0.4))):
+                return False
+            self._set_state("WAIT_BITE")
+            timeout = float(self.cfg["cast"].get("bite_timeout", 60.0))
+            self.log(f"已抛竿，等待咬钩（最多 {timeout:.0f} 秒）")
+            if self._wait_bite(timeout):
+                self.stats.bites += 1
+                if self._catch():
+                    self.blacklist.clear()
+                    return True
+                self._set_state("RECOVER")
+                return False
+            if self.stop_event.is_set():
+                return False
+            self.stats.timeouts += 1
+            self.log(f"{timeout:.0f} 秒内没有咬钩，重新定位")
+            self._set_state("RECOVER")
+            self._reel_timeout()
             return False
-        self.log(f"目标鱼现在位于 ({target2.cx:.0f},{target2.cy:.0f})，开始长按左键瞄准")
-        if not self._aim_and_cast(target2, frame):
-            self.stats.aim_failures += 1
-            self._blacklist_target(target2)
-            return False
-        if self.stop_event.is_set():
-            return False
-        self.stats.casts += 1
-        self.log("已抛竿，等待咬钩（最多 60 秒）")
-        if not self._sleep(float(self.cfg["cast"].get("after_cast", 0.4))):
-            return False
-        if self._wait_bite(float(self.cfg["cast"].get("bite_timeout", 60.0))):
-            self.stats.bites += 1
-            if self._catch():
-                self.blacklist.clear()
-                return True
-            return False
-        if self.stop_event.is_set():
-            return False
-        self.stats.timeouts += 1
-        self.log("60 秒内没有咬钩，重新定位")
-        self._reel_timeout()
-        return False
+        finally:
+            self._camera_locked = False
 
     def run(self, minutes: float, once: bool) -> None:
-        if self.capture.window is None:
-            self.capture.refresh_window()
+        self.capture.refresh_window()
         if self.capture.window is None:
             self.log("找不到《星布谷地》窗口。请先启动游戏并进入钓鱼点位。")
             return
@@ -1890,8 +2879,17 @@ class AutoFisher:
         deadline = time.monotonic() + minutes * 60.0 if minutes and minutes > 0 else None
         if not self.args.no_minimize:
             self._minimize_console()
+        self.capture.start()
+        self.fish_worker.start()
+        self._worker_started = True
         self._ensure_foreground("启动")
-        self.log("自动钓鱼已启动。请保持游戏在前台；F12 随时急停。")
+        self._set_state("SCAN")
+        if self.state_writer is not None:
+            self.state_writer.start_heartbeat()
+        if self.fish_detector.backend == "onnx":
+            self.log("定点钓鱼 2.0 已启动：单抓帧 + ONNX 后台找鱼 + 快速白圈轮询；F12 随时急停。")
+        else:
+            self.log("定点钓鱼 2.0 已启动：单抓帧 + PyTorch 后台找鱼 + 快速白圈轮询；F12 随时急停。")
         try:
             while not self.stop_event.is_set():
                 if deadline is not None and time.monotonic() >= deadline:
@@ -1912,12 +2910,19 @@ class AutoFisher:
                     continue
                 if caught:
                     if once:
-                        self.log("--once：已成功上鱼一条，停止")
+                        self.log("--once：已成功收竿一次，停止")
                         break
                     if not self._sleep(0.2):
                         break
         finally:
             self.controller.stop_all()
+            self._set_state("STOPPED")
+            if self.state_writer is not None:
+                self.state_writer.stop_heartbeat()
+            if self._worker_started:
+                self.fish_worker.stop()
+                self._worker_started = False
+            self.capture.close()
             self.log("已停止。" + self.stats.summary())
             if self._console_minimized:
                 self._restore_console()
@@ -1942,7 +2947,6 @@ class AutoFisher:
 
     def close(self) -> None:
         self.capture.close()
-
 
 # ---------------------------------------------------------------------------
 # 检查/调试

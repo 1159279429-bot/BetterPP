@@ -26,3 +26,5 @@ desktop.ini
 .DS_Store
 .vscode/
 .idea/
+data/catch_stats.json
+point_fishing/auto_fish_state.json

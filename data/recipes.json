@@ -1,0 +1,1359 @@
+{
+  "source": "星布谷地菜谱_精简版.xlsx",
+  "sheets": [
+    "简单菜",
+    "招牌菜",
+    "宴客菜",
+    "秘制菜"
+  ],
+  "recipes": [
+    {
+      "name": "馥郁瓜果茶",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "水果"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "和煦花果茶",
+      "category": "简单菜",
+      "ingredients": [
+        "水果/鲜花",
+        "鲜花"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "菌菇汤",
+      "category": "简单菜",
+      "ingredients": [
+        "蘑菇",
+        "蘑菇"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "天然沙拉",
+      "category": "简单菜",
+      "ingredients": [
+        "水果/鲜花",
+        "蘑菇"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "时鱼汤",
+      "category": "简单菜",
+      "ingredients": [
+        "鱼类",
+        "鱼类"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "蒸海鲜",
+      "category": "简单菜",
+      "ingredients": [
+        "海鲜",
+        "海鲜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "谷物粥",
+      "category": "简单菜",
+      "ingredients": [
+        "谷物",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "炒蟹贝",
+      "category": "简单菜",
+      "ingredients": [
+        "蟹类",
+        "贝类"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "靓仔鱼虾汤",
+      "category": "简单菜",
+      "ingredients": [
+        "海鱼",
+        "虾类"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "菌菇鲜鱼羹",
+      "category": "简单菜",
+      "ingredients": [
+        "蘑菇",
+        "鱼类"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "海鲜粥",
+      "category": "简单菜",
+      "ingredients": [
+        "海鲜",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "汤汁番茄鱼",
+      "category": "简单菜",
+      "ingredients": [
+        "番茄",
+        "淡水鱼"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "鲜果叻沙海鲜",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "海鲜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "海胆龙虾汤",
+      "category": "简单菜",
+      "ingredients": [
+        "海胆",
+        "龙虾"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "炒鲜蔬",
+      "category": "简单菜",
+      "ingredients": [
+        "蔬菜",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "番茄龙虾汤",
+      "category": "简单菜",
+      "ingredients": [
+        "番茄",
+        "龙虾"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "乡野粥",
+      "category": "简单菜",
+      "ingredients": [
+        "蔬菜",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "拾贝粥",
+      "category": "简单菜",
+      "ingredients": [
+        "贝类",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "果香鱼壶",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "鱼类（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "海鲜大铺面",
+      "category": "简单菜",
+      "ingredients": [
+        "海鲜（紫）",
+        "小麦"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "暖暖阳汤面",
+      "category": "简单菜",
+      "ingredients": [
+        "小麦",
+        "小麦"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "乡蔬小麦面",
+      "category": "简单菜",
+      "ingredients": [
+        "小麦",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "绚烂果汁",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "水果"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "恬恬米果酿",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "谷物"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "青蔬果汁",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "蔬菜"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "甘蔬米酪",
+      "category": "简单菜",
+      "ingredients": [
+        "稻米",
+        "蔬菜"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "肉饼蒸蛋",
+      "category": "简单菜",
+      "ingredients": [
+        "肉",
+        "蛋"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "胡萝卜炖肉",
+      "category": "简单菜",
+      "ingredients": [
+        "胡萝卜（紫）",
+        "肉"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "菠萝烩饭",
+      "category": "简单菜",
+      "ingredients": [
+        "菠萝（紫）",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "蔬山土豆泥",
+      "category": "简单菜",
+      "ingredients": [
+        "土豆（紫）",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "沁凉水果面",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "小麦（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "四时蔬果汤",
+      "category": "简单菜",
+      "ingredients": [
+        "水果（紫）",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "绵绵麦奶",
+      "category": "简单菜",
+      "ingredients": [
+        "谷物（紫）",
+        "奶"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "花果罐罐奶",
+      "category": "简单菜",
+      "ingredients": [
+        "奶",
+        "水果/鲜花"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "烈火萝萝",
+      "category": "简单菜",
+      "ingredients": [
+        "胡萝卜",
+        "菠萝"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "果酥烤鱼",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "鱼类（紫）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "菠香煨鱼串",
+      "category": "简单菜",
+      "ingredients": [
+        "鱼类",
+        "菠萝"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "鱼香焗饭",
+      "category": "简单菜",
+      "ingredients": [
+        "鱼类",
+        "谷物"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "蔬风烤鱼",
+      "category": "简单菜",
+      "ingredients": [
+        "淡水鱼",
+        "蔬菜"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "海烩焗饭",
+      "category": "简单菜",
+      "ingredients": [
+        "海鲜（紫）",
+        "谷物"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "炽汁多果烤串",
+      "category": "简单菜",
+      "ingredients": [
+        "水果",
+        "水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "麦烘蛋糕",
+      "category": "简单菜",
+      "ingredients": [
+        "谷物",
+        "鸡蛋"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "烤米布丁",
+      "category": "简单菜",
+      "ingredients": [
+        "稻米",
+        "奶"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "番茄烤薯饼",
+      "category": "简单菜",
+      "ingredients": [
+        "番茄",
+        "土豆"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "握鱼大手卷",
+      "category": "招牌菜",
+      "ingredients": [
+        "海鱼",
+        "蔬菜",
+        "稻米（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "晶彩蒸鱼饭",
+      "category": "招牌菜",
+      "ingredients": [
+        "淡水鱼（紫）",
+        "稻米",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "裹裹虾炸鱼",
+      "category": "招牌菜",
+      "ingredients": [
+        "鱼类",
+        "谷物",
+        "虾类（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "恰卡贝羹",
+      "category": "招牌菜",
+      "ingredients": [
+        "贝类（紫）",
+        "蔬菜",
+        "辣椒"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "莎莎酱辣卷饼",
+      "category": "招牌菜",
+      "ingredients": [
+        "辣椒（紫）",
+        "肉",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "鱼蔬大拉面",
+      "category": "招牌菜",
+      "ingredients": [
+        "鱼类",
+        "蔬菜",
+        "小麦（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "漫香果麦奶",
+      "category": "招牌菜",
+      "ingredients": [
+        "水果（紫）",
+        "小麦",
+        "奶"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "禾夏米麦奶",
+      "category": "招牌菜",
+      "ingredients": [
+        "小麦",
+        "稻米",
+        "奶"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "多彩萃蔬汁",
+      "category": "招牌菜",
+      "ingredients": [
+        "红色水果",
+        "绿色蔬菜",
+        "黄色水果"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "珍蔬麦饮",
+      "category": "招牌菜",
+      "ingredients": [
+        "小麦",
+        "蔬菜（紫）",
+        "小麦"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "炙鱼烤虾贝",
+      "category": "招牌菜",
+      "ingredients": [
+        "海鱼（紫）",
+        "虾类",
+        "贝类"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "番茄炸鱼披萨",
+      "category": "招牌菜",
+      "ingredients": [
+        "番茄",
+        "鱼类",
+        "小麦"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "海岸风情烤串",
+      "category": "招牌菜",
+      "ingredients": [
+        "海鲜（紫）",
+        "水果",
+        "肉"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "蘑菇果蔬烤串",
+      "category": "招牌菜",
+      "ingredients": [
+        "蘑菇",
+        "蔬菜",
+        "水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "香米糕",
+      "category": "招牌菜",
+      "ingredients": [
+        "谷物",
+        "稻米",
+        "奶"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "果味爆米花",
+      "category": "招牌菜",
+      "ingredients": [
+        "玉米",
+        "红色水果",
+        "黄色水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "甜瓜珍色花茶",
+      "category": "招牌菜",
+      "ingredients": [
+        "甜瓜",
+        "鲜花（紫）",
+        "甜瓜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "满满大烩菜",
+      "category": "招牌菜",
+      "ingredients": [
+        "蘑菇",
+        "玉米（紫）",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "花香蜜瓜派",
+      "category": "招牌菜",
+      "ingredients": [
+        "甜瓜（紫）",
+        "小麦",
+        "鲜花"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "鲜笃鱼汤",
+      "category": "招牌菜",
+      "ingredients": [
+        "竹笋",
+        "蔬菜",
+        "鱼类（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "珍蟹腌笃鲜",
+      "category": "招牌菜",
+      "ingredients": [
+        "蟹类（紫）",
+        "竹笋",
+        "竹笋"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "茄茄擂辣饭",
+      "category": "招牌菜",
+      "ingredients": [
+        "茄子（紫）",
+        "辣椒",
+        "稻米"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "健康金玉沙拉",
+      "category": "招牌菜",
+      "ingredients": [
+        "番茄",
+        "黄瓜（紫）",
+        "卷心菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "无限卷心暖汤锅",
+      "category": "招牌菜",
+      "ingredients": [
+        "卷心菜（紫）",
+        "肉",
+        "大蒜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "辣龙虾过海",
+      "category": "招牌菜",
+      "ingredients": [
+        "水果",
+        "辣椒",
+        "龙虾（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "禾夏果米酿",
+      "category": "招牌菜",
+      "ingredients": [
+        "稻米",
+        "苹果",
+        "李子"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "禾夏果一杯",
+      "category": "招牌菜",
+      "ingredients": [
+        "苹果",
+        "李子",
+        "甜瓜"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "莓莓花乳",
+      "category": "招牌菜",
+      "ingredients": [
+        "草莓（紫）",
+        "鲜花",
+        "奶"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "塔法果一杯",
+      "category": "招牌菜",
+      "ingredients": [
+        "仙人掌果",
+        "牛油果",
+        "芒果"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "草莓奶蛋糕",
+      "category": "招牌菜",
+      "ingredients": [
+        "奶",
+        "小麦",
+        "草莓"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "田园蔬荟披萨",
+      "category": "招牌菜",
+      "ingredients": [
+        "蘑菇",
+        "小麦",
+        "黄瓜"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "酥脆茄盒",
+      "category": "招牌菜",
+      "ingredients": [
+        "茄子",
+        "肉",
+        "谷物"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "果蔬沙拉",
+      "category": "招牌菜",
+      "ingredients": [
+        "水果",
+        "黄瓜",
+        "胡萝卜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "刺锅海胆蒸蛋",
+      "category": "招牌菜",
+      "ingredients": [
+        "海胆（紫）",
+        "蟹类",
+        "蛋"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻锦绣香蔬宴",
+      "category": "招牌菜",
+      "ingredients": [
+        "竹笋",
+        "蔬菜（金）",
+        "鲜花"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻三仙过海鱼",
+      "category": "招牌菜",
+      "ingredients": [
+        "海鱼（金）",
+        "蘑菇",
+        "番茄"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "番笋红宋汤",
+      "category": "招牌菜",
+      "ingredients": [
+        "番茄（紫）",
+        "竹笋",
+        "土豆"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "莓果拌拌碗",
+      "category": "招牌菜",
+      "ingredients": [
+        "火龙果",
+        "蓝莓",
+        "奶"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "火龙果芒酪酪",
+      "category": "招牌菜",
+      "ingredients": [
+        "火龙果（紫）",
+        "芒果",
+        "奶"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "美味海风披萨",
+      "category": "招牌菜",
+      "ingredients": [
+        "海鲜",
+        "蔬菜",
+        "小麦（紫）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻奇迹蒜龙虾",
+      "category": "招牌菜",
+      "ingredients": [
+        "龙虾（金）",
+        "蔬菜",
+        "大蒜"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "蓝莓厚乳松饼",
+      "category": "招牌菜",
+      "ingredients": [
+        "蓝莓（紫）",
+        "小麦",
+        "奶"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "蒜香流心奶面包",
+      "category": "招牌菜",
+      "ingredients": [
+        "大蒜（紫）",
+        "谷物",
+        "奶"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "鲜风龙虾锅",
+      "category": "宴客菜",
+      "ingredients": [
+        "龙虾（紫）",
+        "淡水鱼",
+        "贝类",
+        "蘑菇"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻海岸虾鱼筵",
+      "category": "宴客菜",
+      "ingredients": [
+        "虾类（金）",
+        "鱼类",
+        "蔬菜",
+        "蘑菇"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "多果流彩捞饭",
+      "category": "宴客菜",
+      "ingredients": [
+        "黄色水果",
+        "绿色水果",
+        "红色水果",
+        "谷物（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻双色升鱼筵",
+      "category": "宴客菜",
+      "ingredients": [
+        "淡水鱼（金）",
+        "绿色蔬菜",
+        "红色蔬菜",
+        "无"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻海贝海鲜烩",
+      "category": "宴客菜",
+      "ingredients": [
+        "龙虾",
+        "蘑菇",
+        "蟹类",
+        "贝类（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "外婆菜饭",
+      "category": "宴客菜",
+      "ingredients": [
+        "胡萝卜",
+        "番茄",
+        "卷心菜",
+        "谷物（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻鱼鲜寿司",
+      "category": "宴客菜",
+      "ingredients": [
+        "鱼类（金）",
+        "稻米",
+        "稻米",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻海胆丛林筵",
+      "category": "宴客菜",
+      "ingredients": [
+        "蔬菜",
+        "水果",
+        "土豆",
+        "海胆（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻蒜辣蟹肉煲",
+      "category": "宴客菜",
+      "ingredients": [
+        "大蒜",
+        "辣椒",
+        "肉",
+        "螃蟹（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "树果一号派对",
+      "category": "宴客菜",
+      "ingredients": [
+        "芒果",
+        "李子",
+        "牛油果",
+        "苹果"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "梦幻水果烤虾拼盘",
+      "category": "宴客菜",
+      "ingredients": [
+        "水果（金）",
+        "虾类",
+        "虾类",
+        "无"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "三色果米糕",
+      "category": "宴客菜",
+      "ingredients": [
+        "水稻（紫）",
+        "绿色水果",
+        "红色水果",
+        "黄色水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "三色蔬焗饭",
+      "category": "宴客菜",
+      "ingredients": [
+        "水稻（紫）",
+        "绿色蔬菜",
+        "红色蔬菜",
+        "黄色蔬菜"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "时蔬烧烤派对",
+      "category": "宴客菜",
+      "ingredients": [
+        "土豆（紫）",
+        "番茄（紫）",
+        "胡萝卜（紫）",
+        "黄瓜（紫）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "年糕蔬菇面",
+      "category": "宴客菜",
+      "ingredients": [
+        "小麦",
+        "稻米",
+        "蘑菇",
+        "蔬菜"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻胡萝卜浓汤",
+      "category": "宴客菜",
+      "ingredients": [
+        "土豆",
+        "番茄",
+        "肉",
+        "胡萝卜（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻茄鲞丸子宴",
+      "category": "宴客菜",
+      "ingredients": [
+        "肉",
+        "蘑菇",
+        "竹笋",
+        "茄子（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻金玉满堂饭",
+      "category": "宴客菜",
+      "ingredients": [
+        "肉",
+        "蛋",
+        "蔬菜",
+        "水稻（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻卷心仙春卷",
+      "category": "宴客菜",
+      "ingredients": [
+        "肉",
+        "肉",
+        "蔬菜",
+        "卷心菜（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻炝爆辣鲜饭",
+      "category": "宴客菜",
+      "ingredients": [
+        "海鲜",
+        "蔬菜",
+        "稻米",
+        "辣椒（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻全家福塔可",
+      "category": "宴客菜",
+      "ingredients": [
+        "虾类",
+        "肉",
+        "蔬菜",
+        "玉米（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻舒身沙拉",
+      "category": "宴客菜",
+      "ingredients": [
+        "辣椒",
+        "虾类",
+        "蛋",
+        "黄瓜（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "梦幻百香溢满杯",
+      "category": "宴客菜",
+      "ingredients": [
+        "蓝莓",
+        "芒果",
+        "甜瓜",
+        "百香果（金）"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "梦幻甜瓜莓梦汁",
+      "category": "宴客菜",
+      "ingredients": [
+        "草莓",
+        "蓝莓",
+        "苹果",
+        "甜瓜（金）"
+      ],
+      "cookware": "榨汁机"
+    },
+    {
+      "name": "梦幻草莓奶蛋糕",
+      "category": "宴客菜",
+      "ingredients": [
+        "蛋",
+        "奶",
+        "小麦",
+        "草莓（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻冲击土豆派",
+      "category": "宴客菜",
+      "ingredients": [
+        "肉",
+        "奶",
+        "谷物",
+        "土豆（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻流心菠萝挞",
+      "category": "宴客菜",
+      "ingredients": [
+        "蛋",
+        "奶",
+        "小麦",
+        "菠萝（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻流心火蛋糕",
+      "category": "宴客菜",
+      "ingredients": [
+        "蛋",
+        "奶",
+        "小麦",
+        "火龙果（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻麦千层汉堡",
+      "category": "宴客菜",
+      "ingredients": [
+        "卷心菜",
+        "蛋",
+        "肉",
+        "小麦（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻蒜蓉海鲜咖",
+      "category": "宴客菜",
+      "ingredients": [
+        "龙虾",
+        "海鲜",
+        "蟹类",
+        "大蒜（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻星莓漫游派",
+      "category": "宴客菜",
+      "ingredients": [
+        "鱼类",
+        "贝类",
+        "小麦",
+        "蓝莓（金）"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "梦幻番茄汤汁面",
+      "category": "宴客菜",
+      "ingredients": [
+        "大蒜",
+        "小麦",
+        "奶",
+        "番茄（金）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "鲜莓慕雪蛋糕",
+      "category": "秘制菜",
+      "ingredients": [
+        "草莓",
+        "小麦（紫）",
+        "奶",
+        "水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "阳光菠菠蛋糕",
+      "category": "秘制菜",
+      "ingredients": [
+        "菠萝",
+        "小麦（紫）",
+        "奶",
+        "水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "原香醇麦蛋糕",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦",
+        "小麦（紫）",
+        "奶",
+        "水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "庆祝时刻蛋糕",
+      "category": "秘制菜",
+      "ingredients": [
+        "水果",
+        "小麦"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "竹香苹果冰",
+      "category": "秘制菜",
+      "ingredients": [
+        "竹笋",
+        "水果（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "独角仙米面包",
+      "category": "秘制菜",
+      "ingredients": [
+        "稻米（紫）",
+        "水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "冬虫夏草煲",
+      "category": "秘制菜",
+      "ingredients": [
+        "蘑菇",
+        "竹笋",
+        "蔬菜（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "卡拉红汁炖肉",
+      "category": "秘制菜",
+      "ingredients": [
+        "荤菜（紫）",
+        "谷物"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "露营方便烤鱼",
+      "category": "秘制菜",
+      "ingredients": [
+        "鱼类（紫）",
+        "鱼类"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "百果甜甜圈",
+      "category": "秘制菜",
+      "ingredients": [
+        "水果（紫）",
+        "小麦"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "红穗绛桃包",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦（紫）",
+        "红色水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "云朵小饼干",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦（紫）",
+        "奶"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "地三鲜",
+      "category": "秘制菜",
+      "ingredients": [
+        "土豆",
+        "茄子（紫）",
+        "辣椒"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "轰炸大菇肉",
+      "category": "秘制菜",
+      "ingredients": [
+        "蘑菇",
+        "海鲜（紫）"
+      ],
+      "cookware": "煮锅"
+    },
+    {
+      "name": "橙香桃包",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦（紫）",
+        "黄色水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "斑斓桃包",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦（紫）",
+        "绿色水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "蓝莓桃包",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦（紫）",
+        "蓝色水果"
+      ],
+      "cookware": "烤箱"
+    },
+    {
+      "name": "甜饼果茶",
+      "category": "秘制菜",
+      "ingredients": [
+        "小麦",
+        "水果"
+      ],
+      "cookware": "榨汁机"
+    }
+  ]
+}

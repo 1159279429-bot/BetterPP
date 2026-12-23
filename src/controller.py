@@ -69,7 +69,7 @@ class GameController:
     def click(self) -> None:
         """Click the left button at the current cursor position.
 
-        Gather/bug interaction is independent of the pointer position, so no
+        Bite/icon interaction is independent of the pointer position, so no
         cursor movement or SetCursorPos is performed.
         """
         self.mouse_down("left")

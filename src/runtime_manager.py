@@ -57,6 +57,7 @@ REQUIRED_PACKAGES = [
     "PyDirectInput==1.0.4",
     "numpy==2.5.5",
     "pillow==13.0.0",
+    "onnxruntime==1.32.0",
 ]
 
 LogCallback = Callable[[str], None]
