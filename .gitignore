@@ -9,11 +9,15 @@ env/
 # 运行产物与个人配置
 logs/
 debug/
-auto_fish_logs/
 python_path.txt
 config/ui.json
+config/fps.json
+config/user.json
 *.log
 crash.log
+data/catch_stats.json
+data/coast_stats.json
+data/insect_stats.json
 
 # 打包产物
 build/
@@ -26,5 +30,3 @@ desktop.ini
 .DS_Store
 .vscode/
 .idea/
-data/catch_stats.json
-point_fishing/auto_fish_state.json

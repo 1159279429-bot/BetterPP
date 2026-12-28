@@ -7,26 +7,40 @@ import os
 import queue
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import filedialog, messagebox
 from pathlib import Path
 
 from pynput import keyboard
 
 from .bite import BiteDetector
 from .capture import CaptureError, GameCapture
-from .catch_stats import CatchDetector, CatchMonitor, CatchStatsStore
+from .catch_stats import (
+    CATEGORY_LABELS,
+    CATEGORY_ORDER,
+    CATEGORY_UNKNOWN_NAMES,
+    CatchDetector,
+    CatchMonitor,
+    CatchStatsStore,
+)
 from .config import ROOT, Config
 from .controller import GameController
 from .feed import SCAN_INTERVAL, AutoFeedTask, DEFAULT_HUD_HINT, FeedDetector
+from .fps_unlock import (
+    DEFAULT_FPS,
+    FpsConfigStore,
+    FpsEngine,
+    PRESET_FPS,
+    auto_detect_game_path,
+    clamp_fps,
+    find_game_process,
+)
 from .pickup import PickupDetector, PickupHit
 from .recipe import RecipeDetector, RecipeHintTask
 from .recipe_overlay import RecipeOverlay
 from .widgets import ToggleSwitch
-from . import runtime_manager
 
 DEFAULT_UI_SETTINGS = {
     "theme": "dark",
@@ -37,7 +51,21 @@ DEFAULT_UI_SETTINGS = {
     "start_hotkey": "无",
     "minimize_panel": True,
 }
-FEATURE_GUIDE_ORDER = ("point", "bite", "pickup", "feed", "recipe", "catch")
+FEATURE_GUIDE_ORDER = (
+    "bite",
+    "pickup",
+    "feed",
+    "recipe",
+    "catch_fish",
+    "catch_coast",
+    "catch_insect",
+)
+CATCH_TASK_KEYS = {
+    "fish": "catch_fish",
+    "coast": "catch_coast",
+    "insect": "catch_insect",
+}
+CATCH_TASK_LOOKUP = {value: key for key, value in CATCH_TASK_KEYS.items()}
 HOTKEY_STOP_CHOICES = ("F12", "F11", "F10", "F9")
 HOTKEY_START_CHOICES = ("无", "F9", "F10", "F11")
 HOTKEY_KEYS = {
@@ -72,12 +100,16 @@ class BiteApp:
             self.recipe_detector = RecipeDetector(self.cfg)
         except Exception as exc:
             self._recipe_error = f"{type(exc).__name__}: {exc}"
-        self.catch_detector: CatchDetector | None = None
-        self._catch_error = ""
-        try:
-            self.catch_detector = CatchDetector(self.cfg)
-        except Exception as exc:
-            self._catch_error = f"{type(exc).__name__}: {exc}"
+        self.catch_detectors: dict[str, CatchDetector | None] = {}
+        self._catch_errors: dict[str, str] = {}
+        for category in CATEGORY_ORDER:
+            try:
+                self.catch_detectors[category] = CatchDetector(self.cfg, category)
+            except Exception as exc:
+                self.catch_detectors[category] = None
+                self._catch_errors[category] = f"{type(exc).__name__}: {exc}"
+        self.catch_detector = self.catch_detectors.get("fish")
+        self._catch_error = self._catch_errors.get("fish", "")
         self._last_pickup: tuple[float, int, int] | None = None
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
@@ -91,34 +123,73 @@ class BiteApp:
         self.catch_worker: threading.Thread | None = None
         self._catch_run_id = 0
         self._catch_queue: queue.Queue = queue.Queue()
-        self._catch_enabled = False
+        self._catch_fish_enabled = False
+        self._catch_coast_enabled = False
+        self._catch_insect_enabled = False
+        self.catch_monitors: dict[str, CatchMonitor | None] = {}
+        self.catch_monitor: CatchMonitor | None = None
+        self.catch_stores: dict[str, CatchStatsStore] = {}
+        self._catch_category = "fish"
         self.running = False
         self._panel_minimized = False
         self.log_queue: queue.Queue = queue.Queue()
         self.status_queue: queue.Queue = queue.Queue()
+        self.fps_events: queue.Queue = queue.Queue()
+        self.fps_config = FpsConfigStore()
+        self.fps_engine = FpsEngine(self.fps_config, self.fps_events.put, self._log)
+        if bool(self.fps_config.get("enabled", False)):
+            if bool(self.fps_config.get("auto_attach", True)):
+                fps_detail = "已开启：等待游戏运行或手动接管"
+            else:
+                fps_detail = "已开启：点击「接管已运行」或「启动游戏并解锁」开始"
+            fps_state = "waiting"
+        else:
+            fps_detail = "未开启：打开上方「启用帧率设置」开关后才会接管游戏并写入帧率"
+            fps_state = "disabled"
+        self._fps_snapshot: dict = {
+            "state": fps_state,
+            "detail": fps_detail,
+            "pid": "",
+            "effective": "",
+            "rva": "",
+        }
         self._last_icon: tuple[float, int, int] | None = None
         self._ui_data = self._read_ui_data()
-        catch_data_value = str(self.cfg.get("catch.data", "data/catch_stats.json"))
-        catch_data_path = Path(catch_data_value)
-        if not catch_data_path.is_absolute():
-            catch_data_path = ROOT / catch_data_path
-        self.catch_store = CatchStatsStore(
-            catch_data_path,
-            self._log,
-            self.catch_detector.rarity_by_name if self.catch_detector is not None else None,
-        )
+        for category in CATEGORY_ORDER:
+            raw_cat = self.cfg.get(f"catch.categories.{category}", {})
+            cat_cfg = raw_cat if isinstance(raw_cat, dict) else {}
+            if category == "fish":
+                data_value = str(
+                    cat_cfg.get("data")
+                    or self.cfg.get("catch.data", "data/catch_stats.json")
+                )
+            else:
+                data_value = str(
+                    cat_cfg.get("data") or f"data/{category}_stats.json"
+                )
+            data_path = Path(data_value)
+            if not data_path.is_absolute():
+                data_path = ROOT / data_path
+            detector = self.catch_detectors.get(category)
+            store = CatchStatsStore(
+                data_path,
+                self._log,
+                detector.rarity_by_name if detector is not None else None,
+                label=CATEGORY_LABELS.get(category, category),
+                unknown_name=CATEGORY_UNKNOWN_NAMES.get(category, "未识别物种"),
+            )
+            self.catch_stores[category] = store
+        self.catch_store = self.catch_stores["fish"]
         self._settings = self._load_settings()
         self._settings_tab = "appearance"
         self._saved_tasks = self._load_task_states()
         self._bite_enabled = self._saved_tasks["bite"]
-        self._point_enabled = self._saved_tasks["point"]
         self._pickup_enabled = self._saved_tasks["pickup"]
         self._feed_enabled = self._saved_tasks["feed"]
         self._recipe_enabled = self._saved_tasks["recipe"]
-        self._catch_enabled = self._saved_tasks["catch"]
-        self._running_point = False
-        self._point_proc: subprocess.Popen | None = None
-        self._point_stop_file: Path | None = None
+        self._catch_fish_enabled = self._saved_tasks["catch_fish"]
+        self._catch_coast_enabled = self._saved_tasks["catch_coast"]
+        self._catch_insect_enabled = self._saved_tasks["catch_insect"]
         self._pending_minimize = False
         self._pickup_mode = self._load_pickup_mode()
         self._docs_win: tk.Toplevel | None = None
@@ -129,11 +200,14 @@ class BiteApp:
             else None
         )
         self.recipe_overlay = RecipeOverlay(self.root)
-        self.catch_monitor = (
-            CatchMonitor(self.catch_detector, self.cfg, self._log)
-            if self.catch_detector is not None
-            else None
-        )
+        for category in CATEGORY_ORDER:
+            detector = self.catch_detectors.get(category)
+            self.catch_monitors[category] = (
+                CatchMonitor(detector, self.cfg, self._log)
+                if detector is not None
+                else None
+            )
+        self.catch_monitor = self.catch_monitors.get("fish")
         self.feed_task = (
             AutoFeedTask(
                 self.cfg,
@@ -156,16 +230,21 @@ class BiteApp:
                 self._log(f"自动投喂调试采样初始化失败：{type(exc).__name__}: {exc}")
         self._start_hotkey()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.fps_engine.start()
         self.root.after(100, self._tick)
         self.root.after(350, self._maybe_show_first_run)
-        self._log("Better Petit Planet 已启动。任务可独立开关；自动投喂可与其他任务同时运行；定点钓鱼会关闭自动咬钩/拾取。")
+        self._log("Better Petit Planet v1.3 已启动。任务可独立开关；帧率设置默认关闭，可在帧率设置页开启。")
         if self._feed_error:
             self._log(f"自动投喂初始化失败：{self._feed_error}")
         if self._recipe_error:
             self._log(f"菜谱提示初始化失败：{self._recipe_error}")
-        if self._catch_error:
-            self._log(f"渔获统计初始化失败：{self._catch_error}")
-        if self.capture.window is not None:
+        for category in CATEGORY_ORDER:
+            error = self._catch_errors.get(category, "")
+            if error:
+                self._log(
+                    f"{CATEGORY_LABELS.get(category, category)}初始化失败：{error}"
+                )
+        if self.capture.window is not None and hasattr(self, "window_label"):
             self.window_label.configure(text=f"游戏窗口：{self.capture.window.title}")
 
     def _build_ui(self) -> None:
@@ -322,7 +401,7 @@ class BiteApp:
             if hasattr(self, "stop_btn"):
                 self.stop_btn.configure(text=f"停止（{value}）")
             if hasattr(self, "sidebar_hotkey_label"):
-                self.sidebar_hotkey_label.configure(text=f"{value} 随时停止\nv1.2 · 外部识别")
+                self.sidebar_hotkey_label.configure(text=f"{value} 随时停止\nv1.3 · 外部识别")
             if hasattr(self, "start_hint_label"):
                 self.start_hint_label.configure(text=f"{value} 可在任何时候停止")
             if refresh_tab and hasattr(self, "_show_settings_tab"):
@@ -365,7 +444,16 @@ class BiteApp:
         page = page or getattr(self, "_page", "start")
         tab = tab or getattr(self, "_settings_tab", "appearance")
         vals = {}
-        for key in ("bite", "point", "pickup", "feed", "recipe", "catch", "minimize"):
+        for key in (
+            "bite",
+            "pickup",
+            "feed",
+            "recipe",
+            "catch_fish",
+            "catch_coast",
+            "catch_insect",
+            "minimize",
+        ):
             var = getattr(self, f"{key}_var", None)
             if var is not None:
                 vals[key] = bool(var.get())
@@ -430,7 +518,7 @@ class BiteApp:
         if ok:
             self._mark_first_run_done()
         else:
-            self.root.after(50, self._on_close)
+            self.root.after(50, lambda: self._on_close(force_exit=True))
 
     def _show_notice_again(self) -> None:
         from .onboarding import show_notice
@@ -441,6 +529,14 @@ class BiteApp:
         data = self._read_ui_data()
         seen = data.get("guides_seen")
         return bool(isinstance(seen, dict) and seen.get(key))
+
+    def _legacy_guide_seen(self, key: str) -> bool:
+        """Migrate the old single \"catch\" guide state to 渔获统计."""
+        if key != "catch_fish":
+            return False
+        data = self._read_ui_data()
+        seen = data.get("guides_seen")
+        return bool(isinstance(seen, dict) and seen.get("catch"))
 
     def _mark_guide_seen(self, key: str) -> None:
         try:
@@ -455,7 +551,7 @@ class BiteApp:
             pass
 
     def _maybe_feature_guide(self, key: str) -> None:
-        if key not in FEATURE_GUIDE_ORDER or self._guide_seen(key):
+        if key not in FEATURE_GUIDE_ORDER or self._guide_seen(key) or self._legacy_guide_seen(key):
             return
         # Mark first to avoid re-entrant prompts from rapid switch clicks.
         self._mark_guide_seen(key)
@@ -468,15 +564,16 @@ class BiteApp:
 
     def _show_pending_feature_guides(self) -> None:
         enabled = {
-            "point": self._point_enabled,
             "bite": self._bite_enabled,
             "pickup": self._pickup_enabled,
             "feed": self._feed_enabled,
             "recipe": self._recipe_enabled,
-            "catch": self._catch_enabled,
+            "catch_fish": self._catch_fish_enabled,
+            "catch_coast": self._catch_coast_enabled,
+            "catch_insect": self._catch_insect_enabled,
         }
         for key in FEATURE_GUIDE_ORDER:
-            if enabled.get(key) and not self._guide_seen(key):
+            if enabled.get(key) and not self._guide_seen(key) and not self._legacy_guide_seen(key):
                 self._maybe_feature_guide(key)
 
     def _reset_feature_guides(self) -> None:
@@ -494,7 +591,15 @@ class BiteApp:
 
     def _load_task_states(self) -> dict[str, bool]:
         """Load saved task switch states; first run / remember off => all off."""
-        keys = ("bite", "point", "pickup", "feed", "recipe", "catch")
+        keys = (
+            "bite",
+            "pickup",
+            "feed",
+            "recipe",
+            "catch_fish",
+            "catch_coast",
+            "catch_insect",
+        )
         states = {key: False for key in keys}
         if not self._settings.get("remember_tasks", True):
             return states
@@ -503,12 +608,10 @@ class BiteApp:
             for key in keys:
                 if key in saved:
                     states[key] = bool(saved[key])
-        # Keep the mutual-exclusion rules consistent if the file was edited by hand.
-        if states["point"]:
-            states["bite"] = False
-            states["pickup"] = False
-        elif states["bite"] or states["pickup"]:
-            states["point"] = False
+            # 旧版把渔获统计保存在 "catch"；升级后迁移到渔获统计开关，
+            # 赶海/捉虫保持默认关闭。
+            if "catch" in saved and "catch_fish" not in saved:
+                states["catch_fish"] = bool(saved["catch"])
         return states
 
     def _save_task_states(self) -> None:
@@ -519,11 +622,18 @@ class BiteApp:
             data = self._read_ui_data()
             data["tasks"] = {
                 "bite": bool(self.bite_var.get()) if hasattr(self, "bite_var") else False,
-                "point": bool(self.point_var.get()) if hasattr(self, "point_var") else False,
                 "pickup": bool(self.pickup_var.get()) if hasattr(self, "pickup_var") else False,
                 "feed": bool(self.feed_var.get()) if hasattr(self, "feed_var") else False,
                 "recipe": bool(self.recipe_var.get()) if hasattr(self, "recipe_var") else False,
-                "catch": bool(self.catch_var.get()) if hasattr(self, "catch_var") else False,
+                "catch_fish": bool(self.catch_fish_var.get())
+                if hasattr(self, "catch_fish_var")
+                else False,
+                "catch_coast": bool(self.catch_coast_var.get())
+                if hasattr(self, "catch_coast_var")
+                else False,
+                "catch_insect": bool(self.catch_insect_var.get())
+                if hasattr(self, "catch_insect_var")
+                else False,
             }
             data["settings"] = dict(self._settings)
             self._write_ui_data(data)
@@ -607,98 +717,99 @@ class BiteApp:
         if hasattr(self, "_show_settings_tab"):
             self._show_settings_tab("debug")
 
+    def _catch_enabled_map(self) -> dict[str, bool]:
+        return {
+            "fish": bool(
+                self.catch_fish_var.get()
+                if hasattr(self, "catch_fish_var")
+                else self._catch_fish_enabled
+            ),
+            "coast": bool(
+                self.catch_coast_var.get()
+                if hasattr(self, "catch_coast_var")
+                else self._catch_coast_enabled
+            ),
+            "insect": bool(
+                self.catch_insect_var.get()
+                if hasattr(self, "catch_insect_var")
+                else self._catch_insect_enabled
+            ),
+        }
+
+    def _catch_flags_map(self) -> dict[str, bool]:
+        """Plain-bool snapshot safe to read from the worker thread."""
+        return {
+            "fish": bool(self._catch_fish_enabled),
+            "coast": bool(self._catch_coast_enabled),
+            "insect": bool(self._catch_insect_enabled),
+        }
+
     def _sync_toggles(self) -> None:
         self._bite_enabled = bool(self.bite_var.get())
-        self._point_enabled = bool(self.point_var.get()) if hasattr(self, "point_var") else False
         self._pickup_enabled = bool(self.pickup_var.get())
         self._feed_enabled = bool(self.feed_var.get()) if hasattr(self, "feed_var") else False
         self._recipe_enabled = (
             bool(self.recipe_var.get()) if hasattr(self, "recipe_var") else False
         )
-        self._catch_enabled = (
-            bool(self.catch_var.get()) if hasattr(self, "catch_var") else False
-        )
+        catch_enabled = self._catch_enabled_map()
+        self._catch_fish_enabled = catch_enabled["fish"]
+        self._catch_coast_enabled = catch_enabled["coast"]
+        self._catch_insect_enabled = catch_enabled["insect"]
         if hasattr(self, "pickup_mode_var"):
             self._pickup_mode = (
                 "tap" if "点按" in str(self.pickup_mode_var.get()) else "hold"
             )
 
     def _on_task_toggle(self, key: str) -> None:
-        """切换任务时执行互斥规则；自动投喂可与定点钓鱼同时运行。"""
+        """Update task flags; every task can be toggled independently."""
         variables = {
-            "bite": self.bite_var,
-            "point": self.point_var,
-            "pickup": self.pickup_var,
-            "feed": self.feed_var,
-            "recipe": self.recipe_var,
-            "catch": self.catch_var,
+            "bite": getattr(self, "bite_var", None),
+            "pickup": getattr(self, "pickup_var", None),
+            "feed": getattr(self, "feed_var", None),
+            "recipe": getattr(self, "recipe_var", None),
+            "catch_fish": getattr(self, "catch_fish_var", None),
+            "catch_coast": getattr(self, "catch_coast_var", None),
+            "catch_insect": getattr(self, "catch_insect_var", None),
         }
         var = variables.get(key)
         if var is None:
             self._sync_toggles()
             return
         enabled = bool(var.get())
-
-        if self.running:
-            if key == "point":
-                if self._running_point:
-                    if not enabled:
-                        var.set(True)
-                        messagebox.showinfo(
-                            "定点钓鱼正在运行",
-                            "定点钓鱼运行时不能切换任务，请先停止运行。",
-                        )
-                    return
-                if enabled:
-                    var.set(False)
-                    messagebox.showinfo(
-                        "请先停止",
-                        "当前正在运行其他任务，请先停止，再启用定点钓鱼。",
-                    )
-                return
-            if self._running_point:
-                if key in ("feed", "recipe", "catch"):
-                    # 自动投喂、菜谱提示、渔获统计都可在定点钓鱼运行中随时开关；
-                    # 对应监控线程会根据开关自动启动/暂停。
-                    self._sync_toggles()
-                    if key == "recipe" and enabled:
-                        self._start_recipe_worker()
-                    if key == "catch" and enabled:
-                        self._start_catch_worker()
-                    if enabled:
-                        self._maybe_feature_guide(key)
-                    return
-                if enabled:
-                    var.set(False)
-                    messagebox.showinfo(
-                        "定点钓鱼正在运行",
-                        "定点钓鱼会独占鼠标和视角，请先停止运行，再启用其他任务。",
-                    )
-                return
-            # 普通任务之间仍可在运行中随时切换。
-            self._sync_toggles()
-            if key == "feed" and enabled:
-                self._start_feed_worker()
-            if key == "recipe" and enabled:
-                self._start_recipe_worker()
-            if key == "catch" and enabled:
-                self._start_catch_worker()
-            if enabled:
-                self._maybe_feature_guide(key)
-            return
-
-        if key == "point":
-            if enabled:
-                for other in ("bite", "pickup"):
-                    variables[other].set(False)
-        elif key in ("feed", "recipe", "catch"):
-            # 自动投喂、菜谱提示、渔获统计不关闭其他任务，可同时使用。
-            pass
-        elif enabled:
-            self.point_var.set(False)
         self._sync_toggles()
+        if enabled and key in CATCH_TASK_LOOKUP:
+            category = CATCH_TASK_LOOKUP[key]
+            if getattr(self, "catch_monitors", None) and self.catch_monitors.get(category) is None:
+                label = CATEGORY_LABELS.get(category, category)
+                error = self._catch_errors.get(category, "未知错误")
+                self._log(f"{label}不可用：{error}")
+                messagebox.showerror(
+                    f"{label}不可用",
+                    f"{label}初始化失败：{error}\n"
+                    "请确认提示模板与对应图鉴文件完整后重新打开程序。",
+                )
+                var.set(False)
+                self._sync_toggles()
+                if hasattr(self, "_refresh_catch_page"):
+                    try:
+                        self._refresh_catch_page()
+                    except Exception:
+                        pass
+                return
+        if self.running and enabled:
+            if key == "feed":
+                self._start_feed_worker()
+            elif key == "recipe":
+                self._start_recipe_worker()
+            elif key in CATCH_TASK_LOOKUP:
+                self._start_catch_worker()
         if enabled:
             self._maybe_feature_guide(key)
+        if hasattr(self, "_refresh_catch_page"):
+            try:
+                self._refresh_catch_page()
+            except Exception:
+                pass
 
     def _on_pickup_mode_changed(self) -> None:
         self._sync_toggles()
@@ -709,20 +820,23 @@ class BiteApp:
 
     def _enabled_names(self) -> list[str]:
         names: list[str] = []
-        if self._point_enabled:
-            names.append("定点钓鱼")
-        else:
-            if self._bite_enabled:
-                names.append("自动咬钩")
-            if self._pickup_enabled:
-                names.append("自动拾取")
+        if self._bite_enabled:
+            names.append("自动咬钩")
+        if self._pickup_enabled:
+            names.append("自动拾取")
         if self._feed_enabled:
             names.append("自动投喂")
         if self._recipe_enabled:
             names.append("菜谱提示")
-        if self._catch_enabled:
-            names.append("渔获统计")
+        active_catch = self._enabled_catch_categories()
+        if active_catch:
+            detail = "、".join(CATEGORY_LABELS[cat] for cat in active_catch)
+            names.append(f"生物统计（{detail}）")
         return names
+
+    def _enabled_catch_categories(self) -> list[str]:
+        enabled = self._catch_enabled_map()
+        return [category for category in CATEGORY_ORDER if enabled.get(category)]
 
     def _start(self) -> None:
         if self.running:
@@ -746,19 +860,18 @@ class BiteApp:
                 "请确认 data/recipes.json 与程序在同一目录。",
             )
             return
-        if self._catch_enabled and self.catch_monitor is None:
-            messagebox.showerror(
-                "渔获统计不可用",
-                f"渔获统计初始化失败：{self._catch_error}\n"
-                "请确认 templates/catch/catch_badge.png、data/fish_encyclopedia.json 与程序在同一目录。",
-            )
-            return
-        if self._point_enabled:
-            script = ROOT / "point_fishing" / "auto_fish.py"
-            if not script.exists():
+        enabled_catch = self._enabled_catch_categories()
+        for category in enabled_catch:
+            monitor = self.catch_monitors.get(category)
+            if monitor is None:
+                label = CATEGORY_LABELS.get(category, category)
+                error = self._catch_errors.get(category, "未知错误")
                 messagebox.showerror(
-                    "缺少文件",
-                    "找不到 point_fishing/auto_fish.py。\n请保持 point_fishing 文件夹与 BetterPP.exe 在同一目录。",
+                    f"{label}不可用",
+                    f"{label}初始化失败：{error}\n"
+                    "请确认 templates/catch/catch_badge.png、"
+                    "data/fish_encyclopedia.json、data/coast_encyclopedia.json、"
+                    "data/insect_encyclopedia.json 与程序在同一目录。",
                 )
                 return
         self.capture.refresh_window()
@@ -769,29 +882,29 @@ class BiteApp:
             messagebox.showerror("窗口最小化", "请先恢复游戏窗口。")
             return
         self.running = True
-        self._running_point = self._point_enabled
         self.stop_event.clear()
-        self.catch_store.reset_session()
-        if self.catch_monitor is not None:
-            self.catch_monitor.reset(clear_cooldown=True)
+        for store in self.catch_stores.values():
+            store.reset_session()
+        for monitor in self.catch_monitors.values():
+            if monitor is not None:
+                monitor.reset()
         self.start_btn.configure(state=tk.DISABLED)
         self.stop_btn.configure(state=tk.NORMAL)
-        self.status_var.set("准备定点钓鱼…" if self._running_point else "守候中…")
+        self.status_var.set("守候中…")
         self.window_label.configure(text=f"窗口：{self.capture.window.title}")
         self._panel_minimized = bool(self.minimize_var.get())
-        if self._panel_minimized and not self._running_point:
+        if self._panel_minimized:
             self.root.iconify()
-        target = self._run_point if self._running_point else self._run
-        self.worker = threading.Thread(target=target, daemon=True)
+        self.worker = threading.Thread(target=self._run, daemon=True)
         self.worker.start()
         # 自动投喂在独立线程中抓帧/检测，避免全屏定位模板匹配阻塞自动咬钩。
-        if not self._running_point and self._feed_enabled:
+        if self._feed_enabled:
             self._start_feed_worker()
         # 菜谱提示只读取画面并叠加透明窗口，不发送任何输入，可在任意模式下运行。
         if self._recipe_enabled:
             self._start_recipe_worker()
-        # 渔获统计只读取画面识别鱼获提示，不发送任何输入，可与其他任务同时运行。
-        if self._catch_enabled:
+        # 生物统计只读取画面识别提示，不发送任何输入，可与其他任务同时运行。
+        if enabled_catch:
             self._start_catch_worker()
         self.root.after(200, self._poll_worker)
 
@@ -853,22 +966,8 @@ class BiteApp:
         )
         self.feed_worker.start()
 
-    def _point_fish_busy(self) -> bool:
-        """定点钓鱼处于瞄准/收线/等待咬钩时，自动投喂让出输入，不按 Z。"""
-        if not self._running_point:
-            return False
-        try:
-            path = ROOT / "point_fishing" / "auto_fish_state.json"
-            st = path.stat()
-            if time.time() - st.st_mtime > 2.0:
-                return False
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return bool(data.get("busy"))
-        except Exception:
-            return False
-
     def _run_feed_only(self, run_id: int) -> None:
-        """Feed monitor running in its own thread (beside bite tasks or point fishing)."""
+        """Feed monitor running in its own thread."""
         if self.feed_task is None:
             return
         with self._feed_op_lock:
@@ -889,19 +988,9 @@ class BiteApp:
                 if not active:
                     with self._feed_op_lock:
                         self.feed_task.reset()
-                    suffix = "（与定点钓鱼同时运行）。" if self._running_point else "。"
-                    self._log("自动投喂：已开启" + suffix)
+                    self._log("自动投喂：已开启。")
                     active = True
                     last_grab = 0.0
-
-                # 定点钓鱼正在瞄准/收线/等待咬钩：自动投喂暂停扫描并清空确认状态，
-                # 避免在钓鱼按键期间插按 Z，或读到钓鱼 HUD 当饥饿值。
-                if self._point_fish_busy():
-                    with self._feed_op_lock:
-                        self.feed_task.reset()
-                    last_grab = 0.0
-                    self.stop_event.wait(0.08)
-                    continue
 
                 now = time.monotonic()
                 if last_grab > 0.0 and now - last_grab < SCAN_INTERVAL:
@@ -1026,7 +1115,7 @@ class BiteApp:
             self.recipe_overlay.hide()
 
     def _start_catch_worker(self) -> None:
-        if self.catch_monitor is None:
+        if not any(monitor is not None for monitor in self.catch_monitors.values()):
             return
         if self.catch_worker is not None and self.catch_worker.is_alive():
             return
@@ -1038,31 +1127,43 @@ class BiteApp:
         self.catch_worker.start()
 
     def _run_catch(self, run_id: int) -> None:
-        """Catch stats monitor: read-only screen scan, never sends input."""
-        if self.catch_monitor is None:
+        """Bio stats monitor: read-only screen scan, never sends input."""
+        monitors = {
+            category: monitor
+            for category, monitor in self.catch_monitors.items()
+            if monitor is not None
+        }
+        if not monitors:
             return
-        monitor = self.catch_monitor
-        monitor.reset(clear_cooldown=True)
-        active = False
+        active = {category: False for category in CATEGORY_ORDER}
         last_grab = 0.0
         last_capture_error = 0.0
         scan_interval = float(self.cfg.get("catch.scan_interval", 0.18))
         try:
             while not self.stop_event.is_set() and run_id == self._catch_run_id:
-                if not self._catch_enabled:
-                    if active:
+                enabled = self._catch_flags_map()
+                enabled = {
+                    category: bool(enabled.get(category)) and category in monitors
+                    for category in CATEGORY_ORDER
+                }
+                for category in CATEGORY_ORDER:
+                    monitor = monitors.get(category)
+                    if monitor is None:
+                        continue
+                    label = CATEGORY_LABELS.get(category, category)
+                    if enabled[category] and not active[category]:
                         monitor.reset()
-                        self._log("渔获统计：已关闭。")
-                        active = False
+                        self._log(f"{label}：已开启，等待提示。")
+                        active[category] = True
+                        last_grab = 0.0
+                    elif not enabled[category] and active[category]:
+                        monitor.reset()
+                        self._log(f"{label}：已关闭。")
+                        active[category] = False
+                if not any(enabled.values()):
                     last_grab = 0.0
                     self.stop_event.wait(0.2)
                     continue
-                if not active:
-                    monitor.reset()
-                    suffix = "（与定点钓鱼同时运行）。" if self._running_point else "。"
-                    self._log("渔获统计：已开启，等待鱼获提示" + suffix)
-                    active = True
-                    last_grab = 0.0
 
                 now = time.monotonic()
                 if last_grab > 0.0 and now - last_grab < scan_interval:
@@ -1073,9 +1174,10 @@ class BiteApp:
                     frame, _ = self.capture.grab()
                 except CaptureError as exc:
                     last_grab = time.monotonic()
-                    monitor.reset()
+                    for monitor in monitors.values():
+                        monitor.reset()
                     if last_grab - last_capture_error >= 5.0:
-                        self._log(f"渔获统计截屏失败：{exc}")
+                        self._log(f"生物统计截屏失败：{exc}")
                         last_capture_error = last_grab
                     self.stop_event.wait(0.5)
                     continue
@@ -1083,24 +1185,39 @@ class BiteApp:
                 last_grab = time.monotonic()
                 # 只在游戏窗口位于前台时统计，避免窗口失焦后停在旧画面造成误判。
                 if not self.capture.is_foreground():
-                    monitor.reset()
+                    for monitor in monitors.values():
+                        monitor.reset()
                     self.stop_event.wait(0.15)
                     continue
 
-                try:
-                    event = monitor.step(frame, time.monotonic())
-                except Exception as exc:
-                    self._log(f"渔获统计识别异常：{exc}")
-                    monitor.reset()
-                    self.stop_event.wait(0.3)
-                    continue
-
-                if event:
+                for category in CATEGORY_ORDER:
+                    if not enabled.get(category):
+                        continue
+                    monitor = monitors.get(category)
+                    detector = self.catch_detectors.get(category)
+                    store = self.catch_stores.get(category)
+                    if monitor is None or detector is None or store is None:
+                        continue
+                    label = CATEGORY_LABELS.get(category, category)
+                    try:
+                        event = monitor.step(frame, time.monotonic())
+                    except Exception as exc:
+                        self._log(f"{label}识别异常：{exc}")
+                        monitor.reset()
+                        continue
+                    if not event:
+                        continue
+                    if not self._catch_flags_map().get(category):
+                        continue
                     name = event["name"]
                     raw = str(event.get("raw", "") or "")
                     known = bool(event.get("known", event.get("matched")))
                     rarity = str(event.get("rarity", "") or "")
-                    snap = self.catch_store.add(name)
+                    try:
+                        snap = store.add(name)
+                    except Exception as exc:
+                        self._log(f"{label}保存失败：{exc}")
+                        continue
                     if known:
                         rarity_note = f"【{rarity}】" if rarity else ""
                         raw_note = (
@@ -1108,18 +1225,21 @@ class BiteApp:
                         )
                     else:
                         rarity_note = "【杂项】"
-                        raw_note = "（不在鱼类图鉴中，按 OCR 原文记录）"
+                        raw_note = f"（不在{detector.encyclopedia_label}中，按 OCR 原文记录）"
                     self._log(
-                        f"渔获统计：+1 {name}{rarity_note}{raw_note}"
+                        f"{label}：+1 {name}{rarity_note}{raw_note}"
                         f"（本次运行 {snap['session_total']} · 今日 {snap['today_total']}"
                         f" · 累计 {snap['total']}）"
                     )
-                    self._catch_queue.put({"event": event, "snapshot": snap})
+                    self._catch_queue.put(
+                        {"event": event, "snapshot": snap, "category": category}
+                    )
         except Exception as exc:
-            self._log(f"渔获统计运行异常：{exc}")
+            self._log(f"生物统计运行异常：{exc}")
         finally:
             if run_id == self._catch_run_id:
-                monitor.reset()
+                for monitor in monitors.values():
+                    monitor.reset()
 
     def _flush_catch(self) -> None:
         changed = False
@@ -1141,120 +1261,22 @@ class BiteApp:
                 pass
 
     def _clear_catch_stats(self) -> None:
+        category = getattr(self, "_catch_category", "fish")
+        store = self.catch_stores.get(category)
+        if store is None:
+            return
+        label = CATEGORY_LABELS.get(category, category)
         if not messagebox.askyesno(
-            "清空渔获统计",
-            "确定清空累计、今日与本次运行的全部渔获统计吗？\n此操作不可撤销。",
+            f"清空{label}",
+            f"确定清空累计、今日与本次运行的全部{label}记录吗？\n此操作不可撤销。",
         ):
             return
-        self.catch_store.clear()
-        if self.catch_monitor is not None:
-            self.catch_monitor.reset()
-        self._log("渔获统计：已清空全部记录。")
+        store.clear()
+        monitor = self.catch_monitors.get(category)
+        if monitor is not None:
+            monitor.reset()
+        self._log(f"{label}：已清空全部记录。")
         self._refresh_catch_ui()
-
-    def _write_point_stop(self) -> None:
-        if self._point_stop_file is None:
-            return
-        try:
-            self._point_stop_file.write_text("stop", encoding="utf-8")
-        except OSError:
-            pass
-
-    def _force_stop_point(self) -> None:
-        proc = self._point_proc
-        if proc is not None and proc.poll() is None:
-            self._log("定点钓鱼未在 6 秒内退出，终止进程。")
-            try:
-                proc.terminate()
-            except Exception:
-                pass
-
-    def _run_point(self) -> None:
-        self._log("开始运行：" + "、".join(self._enabled_names()))
-
-        def env_log(message: str) -> None:
-            self._log("运行环境：" + message)
-
-        def env_progress(stage: str, detail: str) -> None:
-            self._log(f"运行环境：{stage} / {detail}")
-            self.status_queue.put(f"{stage}…")
-
-        try:
-            self._log("正在检查定点钓鱼运行环境（首次使用可能需要自动安装）……")
-            info = runtime_manager.ensure_runtime(ROOT, log=env_log, progress=env_progress)
-            self._log(f"运行环境检查完成：{info.display}")
-            if self.stop_event.is_set():
-                self._log("收到停止信号，取消启动定点钓鱼。")
-                return
-            script = ROOT / "point_fishing" / "auto_fish.py"
-            if not script.exists():
-                self._log(f"找不到定点钓鱼脚本：{script}")
-                return
-            fd, name = tempfile.mkstemp(prefix="betterpp_point_", suffix=".flag")
-            os.close(fd)
-            os.unlink(name)
-            self._point_stop_file = Path(name)
-            env = os.environ.copy()
-            env["PYTHONIOENCODING"] = "utf-8"
-            env["PYTHONUTF8"] = "1"
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            cmd = [
-                str(info.python),
-                "-u",
-                str(script),
-                "--no-minimize",
-                "--stop-file",
-                str(self._point_stop_file),
-            ]
-            self._log("定点钓鱼 Python：" + str(info.python))
-            self._log("定点钓鱼脚本：" + str(script))
-            self._log("正在启动定点钓鱼进程……")
-            self._point_proc = subprocess.Popen(
-                cmd,
-                cwd=str(script.parent),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                env=env,
-                creationflags=flags,
-            )
-            self._pending_minimize = self._panel_minimized
-            self.status_queue.put("定点钓鱼运行中…")
-            # 自动投喂监控线程与定点钓鱼并行；未勾选自动投喂时它只空转等待。
-            self._start_feed_worker()
-            assert self._point_proc.stdout is not None
-            for line in self._point_proc.stdout:
-                text = line.rstrip()
-                if text:
-                    self._log("定点钓鱼：" + text)
-                if self.stop_event.is_set():
-                    self._write_point_stop()
-            rc = self._point_proc.wait()
-            self._log(f"定点钓鱼进程结束（返回码 {rc}）")
-        except Exception as exc:
-            self._log(f"定点钓鱼异常：{exc}")
-        finally:
-            self._write_point_stop()
-            proc = self._point_proc
-            if proc is not None and proc.poll() is None:
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
-            if self._point_stop_file is not None:
-                try:
-                    self._point_stop_file.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            self._point_stop_file = None
-            self._point_proc = None
 
     def _handle_click(self, score: float, cx: int, cy: int, label: str) -> None:
         now = time.monotonic()
@@ -1340,7 +1362,6 @@ class BiteApp:
 
     def _done(self) -> None:
         self.running = False
-        self._running_point = False
         self._pending_minimize = False
         self.stop_event.set()
         self.recipe_overlay.hide()
@@ -1374,14 +1395,215 @@ class BiteApp:
         self.stop_event.set()
         self.controller.stop_all()
         self.recipe_overlay.hide()
-        if self._running_point:
-            self._write_point_stop()
-            self.root.after(6000, self._force_stop_point)
+
+    # ------------------------------------------------------------------
+    # FPS settings
+    # ------------------------------------------------------------------
+    def _fps_toggle_enabled(self) -> None:
+        enabled = (
+            bool(self.fps_enabled_var.get())
+            if hasattr(self, "fps_enabled_var") else False
+        )
+        self.fps_engine.set_enabled(enabled)
+        self._fps_update_controls_state()
+        if enabled:
+            self._log("帧率解锁：已开启帧率设置。")
+        else:
+            self._log("帧率解锁：已关闭帧率设置，已停止写入并恢复游戏默认值。")
+
+    def _fps_update_controls_state(self) -> None:
+        enabled = bool(self.fps_config.get("enabled", False))
+        state = tk.NORMAL if enabled else tk.DISABLED
+        for attr in (
+            "_fps_launch_btn", "_fps_attach_btn", "_fps_pause_btn", "_fps_stop_btn",
+        ):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                try:
+                    btn.configure(state=state)
+                except Exception:
+                    pass
+
+    def _flush_fps_events(self) -> None:
+        while True:
+            try:
+                event = self.fps_events.get_nowait()
+            except queue.Empty:
+                break
+            kind = event.get("type")
+            if kind == "state":
+                self._fps_snapshot = {
+                    "state": str(event.get("state", "stopped")),
+                    "detail": str(event.get("detail", "")),
+                    "pid": event.get("pid", ""),
+                    "effective": event.get("effective", ""),
+                    "rva": event.get("rva", ""),
+                }
+                self._apply_fps_snapshot()
+            elif kind == "notice":
+                text = str(event.get("message", ""))
+                if text:
+                    self._log("帧率解锁：" + text)
+                    messagebox.showinfo("帧率解锁", text, parent=self.root)
+
+    def _apply_fps_snapshot(self) -> None:
+        snap = self._fps_snapshot
+        labels = {
+            "disabled": "未开启",
+            "stopped": "未启动",
+            "waiting": "等待游戏",
+            "attached": "已接管 · 正在写入",
+            "paused": "已暂停",
+            "error": "需要处理",
+        }
+        if hasattr(self, "fps_state_var"):
+            self.fps_state_var.set(labels.get(snap.get("state", ""), "未开启"))
+        if hasattr(self, "fps_detail_var"):
+            self.fps_detail_var.set(str(snap.get("detail", "")))
+        if hasattr(self, "fps_pid_var"):
+            pid = snap.get("pid", "")
+            self.fps_pid_var.set(str(pid) if pid else "—")
+        if hasattr(self, "fps_rva_var"):
+            rva = snap.get("rva", "")
+            self.fps_rva_var.set(hex(rva) if isinstance(rva, int) and rva else "—")
+        if hasattr(self, "fps_effective_var"):
+            effective = snap.get("effective", "")
+            self.fps_effective_var.set(f"{effective} FPS" if effective != "" else "—")
+
+    def _fps_apply_target(self, value=None, silent: bool = False) -> None:
+        if value is None:
+            raw = self.fps_target_var.get() if hasattr(self, "fps_target_var") else ""
+        else:
+            raw = value
+        fps = clamp_fps(raw)
+        if fps is None:
+            if not silent:
+                messagebox.showwarning(
+                    "帧率无效", "请输入 1–1000 之间的整数帧率。", parent=self.root
+                )
+            if hasattr(self, "fps_target_var"):
+                self.fps_target_var.set(str(self.fps_config.get("target_fps", DEFAULT_FPS)))
+            return
+        if hasattr(self, "fps_target_var"):
+            self.fps_target_var.set(str(fps))
+        old = int(self.fps_config.get("target_fps", DEFAULT_FPS))
+        self.fps_engine.set_target_fps(fps)
+        if not silent:
+            self._log(f"帧率解锁：目标上限已设为 {fps} FPS（原 {old} FPS）")
+
+    def _fps_select_preset(self, fps: int) -> None:
+        if hasattr(self, "fps_target_var"):
+            self.fps_target_var.set(str(fps))
+        self._fps_apply_target(fps)
+
+    def _fps_choose_game(self) -> None:
+        path = filedialog.askopenfilename(
+            title="选择游戏主程序 PetitPlanet.exe",
+            filetypes=[("PetitPlanet.exe", "PetitPlanet.exe"), ("可执行文件", "*.exe"), ("所有文件", "*.*")],
+            parent=self.root,
+        )
+        if not path:
+            return
+        path = str(Path(path))
+        if Path(path).name.lower() != "petitplanet.exe":
+            if not messagebox.askyesno(
+                "确认路径",
+                "所选文件不是 PetitPlanet.exe，仍要使用这个路径吗？",
+                parent=self.root,
+            ):
+                return
+        self.fps_config.set("game_path", path)
+        if hasattr(self, "fps_game_path_var"):
+            self.fps_game_path_var.set(path)
+        self._log(f"帧率解锁：游戏路径已设为 {path}")
+
+    def _fps_detect_game(self) -> None:
+        path = auto_detect_game_path()
+        if not path:
+            messagebox.showinfo(
+                "未找到游戏",
+                "没有自动找到 PetitPlanet.exe，请手动选择游戏主程序路径。",
+                parent=self.root,
+            )
+            return
+        self.fps_config.set("game_path", path)
+        if hasattr(self, "fps_game_path_var"):
+            self.fps_game_path_var.set(path)
+        self._log(f"帧率解锁：已自动识别游戏路径 {path}")
+
+    def _fps_resolve_path(self) -> str:
+        path = ""
+        if hasattr(self, "fps_game_path_var"):
+            path = str(self.fps_game_path_var.get() or "").strip().strip('"')
+        if path and Path(path).is_file():
+            return path
+        path = self.fps_config.resolve_game_path()
+        if path and hasattr(self, "fps_game_path_var"):
+            self.fps_game_path_var.set(path)
+        return path
+
+    def _fps_launch(self) -> None:
+        path = self._fps_resolve_path()
+        if not path:
+            messagebox.showwarning(
+                "找不到游戏",
+                "请先点「选择游戏」指定 PetitPlanet.exe 的路径。",
+                parent=self.root,
+            )
+            return
+        self.fps_config.set("game_path", path)
+        if self.fps_engine.request_launch(path):
+            self._log("帧率解锁：正在启动游戏并准备接管…")
+
+    def _fps_attach(self) -> None:
+        self.fps_engine.request_attach()
+
+    def _fps_stop(self) -> None:
+        if not self.fps_config.get("enabled", False):
+            return
+        self.fps_engine.stop_session()
+        self._log("帧率解锁：已停止写入，并恢复游戏默认帧率变量。")
+
+    def _fps_toggle_pause(self) -> None:
+        if not self.fps_config.get("enabled", False):
+            return
+        self.fps_engine.toggle_pause()
+        state = "暂停" if self.fps_engine.paused else "恢复"
+        self._log(f"帧率解锁：已{state}。")
+
+    def _fps_toggle_auto_attach(self) -> None:
+        enabled = bool(self.fps_auto_attach_var.get()) if hasattr(self, "fps_auto_attach_var") else True
+        self.fps_engine.set_auto_attach(enabled)
+        self._log("帧率解锁：自动接管" + ("已开启" if enabled else "已关闭"))
+
+    def _fps_toggle_background(self) -> None:
+        enabled = (
+            bool(self.fps_bg_enabled_var.get())
+            if hasattr(self, "fps_bg_enabled_var") else False
+        )
+        self.fps_config.set("background_enabled", enabled)
+        self.fps_engine.notify_config_changed()
+        self._log("帧率解锁：后台降帧" + ("已开启" if enabled else "已关闭"))
+
+    def _fps_apply_bg_fps(self) -> None:
+        raw = self.fps_bg_fps_var.get() if hasattr(self, "fps_bg_fps_var") else ""
+        fps = clamp_fps(raw)
+        if fps is None:
+            messagebox.showwarning("帧率无效", "后台帧率请输入 1–1000 之间的整数。", parent=self.root)
+            if hasattr(self, "fps_bg_fps_var"):
+                self.fps_bg_fps_var.set(str(self.fps_config.get("background_fps", 30)))
+            return
+        self.fps_config.set("background_fps", fps)
+        if hasattr(self, "fps_bg_fps_var"):
+            self.fps_bg_fps_var.set(str(fps))
+        self.fps_engine.notify_config_changed()
+        self._log(f"帧率解锁：后台帧率上限已设为 {fps} FPS")
 
     def _tick(self) -> None:
         self._flush()
         self._flush_recipe()
         self._flush_catch()
+        self._flush_fps_events()
         if self._pending_minimize:
             self._pending_minimize = False
             if self.running and self._panel_minimized:
@@ -1415,13 +1637,14 @@ class BiteApp:
         self.listener.daemon = True
         self.listener.start()
 
-    def _on_close(self) -> None:
+    def _on_close(self, force_exit: bool = False) -> None:
         if self.running and self._settings.get("confirm_exit_running", True):
             if not messagebox.askyesno(
                 "任务正在运行",
                 "当前仍有任务在运行，确定要退出 BetterPP 吗？",
             ):
                 return
+        self._fps_apply_target(silent=True)
         self._save_task_states()
         self._stop()
         self.controller.stop_all()
@@ -1443,15 +1666,10 @@ class BiteApp:
             except Exception:
                 pass
             self.catch_worker = None
-        if self._point_proc is not None and self._point_proc.poll() is None:
-            self._write_point_stop()
-            try:
-                self._point_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                try:
-                    self._point_proc.terminate()
-                except Exception:
-                    pass
+        try:
+            self.fps_engine.shutdown()
+        except Exception:
+            pass
         try:
             self.capture.close()
         except Exception:

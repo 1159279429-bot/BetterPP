@@ -12,7 +12,7 @@ from .config import Config
 
 def imread_unicode(path: str | Path) -> np.ndarray:
     data = np.fromfile(str(path), dtype=np.uint8)
-    img = cv2.imdecode(data, cv2.IMREAD_COLOR)
+    img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
     if img is None:
         raise FileNotFoundError(path)
     return img
@@ -29,7 +29,13 @@ class Bite:
 
 class BiteDetector:
     def __init__(self, cfg: Config):
-        self.template = imread_unicode(cfg.template(cfg.get("bite.template")))
+        raw = imread_unicode(cfg.template(cfg.get("bite.template")))
+        if raw.ndim == 3 and raw.shape[2] == 4:
+            self.template = raw[:, :, :3]
+            self.mask: np.ndarray | None = raw[:, :, 3]
+        else:
+            self.template = raw if raw.ndim == 3 else cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
+            self.mask = None
         self.threshold = float(cfg.get("bite.threshold", 0.72))
         self.scales = [float(s) for s in cfg.get("bite.scales", [0.75])]
 
@@ -44,7 +50,14 @@ class BiteDetector:
             tpl = cv2.resize(self.template, None, fx=scale * factor, fy=scale * factor)
             if tpl.shape[0] >= small.shape[0] or tpl.shape[1] >= small.shape[1]:
                 continue
-            result = cv2.matchTemplate(small, tpl, cv2.TM_CCOEFF_NORMED)
+            if self.mask is None:
+                result = cv2.matchTemplate(small, tpl, cv2.TM_CCOEFF_NORMED)
+            else:
+                mask = cv2.resize(
+                    self.mask, (tpl.shape[1], tpl.shape[0]), interpolation=cv2.INTER_NEAREST
+                )
+                result = cv2.matchTemplate(small, tpl, cv2.TM_CCOEFF_NORMED, mask=mask)
+                result = np.nan_to_num(result, nan=-1.0, posinf=-1.0, neginf=-1.0)
             _, max_val, _, max_loc = cv2.minMaxLoc(result)
             if best is None or max_val > best[0]:
                 best = (float(max_val), max_loc, tpl.shape[1], tpl.shape[0])

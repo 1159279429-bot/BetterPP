@@ -16,6 +16,22 @@ from .config import ROOT, Config
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 RARITY_ORDER = ("普通（白）", "珍稀（紫）", "特等（金）")
+CATEGORY_ORDER = ("fish", "coast", "insect")
+CATEGORY_LABELS = {
+    "fish": "渔获统计",
+    "coast": "赶海统计",
+    "insect": "捉虫统计",
+}
+CATEGORY_ENCYCLOPEDIA_LABELS = {
+    "fish": "鱼类图鉴",
+    "coast": "海岸生物图鉴",
+    "insect": "昆虫图鉴",
+}
+CATEGORY_UNKNOWN_NAMES = {
+    "fish": "未识别鱼种",
+    "coast": "未识别海岸生物",
+    "insect": "未识别昆虫",
+}
 
 
 class CatchError(RuntimeError):
@@ -76,19 +92,21 @@ def _resolve_under_root(value: Any, default: str) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
-def load_fish_reference(path: Path) -> tuple[list[str], dict[str, str], list[dict[str, str]]]:
-    """Load fish names and rarities from the encyclopedia (or legacy names list)."""
+def load_encyclopedia(
+    path: Path, encyclopedia_label: str = "图鉴"
+) -> tuple[list[str], dict[str, str], list[dict[str, str]]]:
+    """Load creature names and rarities from an encyclopedia file."""
     try:
         raw = json.loads(Path(path).read_text(encoding="utf-8"))
     except Exception as exc:
-        raise CatchError(f"读取鱼类图鉴失败：{path}（{exc}）") from exc
+        raise CatchError(f"读取{encyclopedia_label}失败：{path}（{exc}）") from exc
 
     if isinstance(raw, dict):
         raw_entries = (
             raw.get("fish")
             or raw.get("entries")
+            or raw.get("creatures")
             or raw.get("names")
-            or raw.get("fish_names")
             or []
         )
     elif isinstance(raw, list):
@@ -118,8 +136,13 @@ def load_fish_reference(path: Path) -> tuple[list[str], dict[str, str], list[dic
             rarities[name] = rarity
 
     if not names:
-        raise CatchError(f"鱼类图鉴为空或格式错误：{path}")
+        raise CatchError(f"{encyclopedia_label}为空或格式错误：{path}")
     return names, rarities, entries
+
+
+def load_fish_reference(path: Path) -> tuple[list[str], dict[str, str], list[dict[str, str]]]:
+    """Backward-compatible wrapper for loading the fish encyclopedia."""
+    return load_encyclopedia(path, "鱼类图鉴")
 
 
 class FishNameMatcher:
@@ -209,11 +232,25 @@ class FishNameMatcher:
 
 
 class CatchDetector:
-    """Template-match the fish toast badge and OCR the fish name text."""
+    """Template-match the toast badge and OCR the creature name text."""
 
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, category: str = "fish"):
         self.cfg = cfg
-        template_value = str(cfg.get("catch.template", "templates/catch/catch_badge.png"))
+        self.category = category if category in CATEGORY_ORDER else "fish"
+        self.label = CATEGORY_LABELS.get(self.category, "渔获统计")
+        self.encyclopedia_label = CATEGORY_ENCYCLOPEDIA_LABELS.get(
+            self.category, "图鉴"
+        )
+        raw_category_cfg = cfg.get(f"catch.categories.{self.category}", {})
+        category_cfg = raw_category_cfg if isinstance(raw_category_cfg, dict) else {}
+        label_value = str(category_cfg.get("label") or self.label).strip()
+        if label_value:
+            self.label = label_value
+
+        template_value = str(
+            category_cfg.get("template")
+            or cfg.get("catch.template", "templates/catch/catch_badge.png")
+        )
         self.template_path = cfg.template(template_value)
         try:
             raw_bytes = np.fromfile(str(self.template_path), dtype=np.uint8)
@@ -225,30 +262,42 @@ class CatchDetector:
         except Exception:
             template = None
         if template is None:
-            raise CatchError(f"找不到鱼获提示模板：{self.template_path}")
+            raise CatchError(f"找不到{self.label}提示模板：{self.template_path}")
         self.template = template
 
-        encyclopedia_path = _resolve_under_root(
-            cfg.get("catch.fish_encyclopedia", "data/fish_encyclopedia.json"),
-            "data/fish_encyclopedia.json",
+        if category_cfg.get("encyclopedia"):
+            encyclopedia_value = str(category_cfg.get("encyclopedia"))
+        elif self.category == "fish":
+            encyclopedia_value = str(
+                cfg.get("catch.fish_encyclopedia", "data/fish_encyclopedia.json")
+            )
+        else:
+            encyclopedia_value = f"data/{self.category}_encyclopedia.json"
+        encyclopedia_path = _resolve_under_root(encyclopedia_value, encyclopedia_value)
+        if not encyclopedia_path.exists():
+            raise CatchError(f"找不到{self.encyclopedia_label}文件：{encyclopedia_path}")
+        names, rarities, entries = load_encyclopedia(
+            encyclopedia_path, self.encyclopedia_label
         )
-        names_path = _resolve_under_root(
-            cfg.get("catch.fish_names", "data/fish_names.json"), "data/fish_names.json"
-        )
-        reference_path = encyclopedia_path if encyclopedia_path.exists() else names_path
-        if not reference_path.exists():
-            raise CatchError(f"找不到鱼类图鉴文件：{encyclopedia_path}")
-        names, rarities, entries = load_fish_reference(reference_path)
-        self.encyclopedia_path = reference_path
+        self.encyclopedia_path = encyclopedia_path
         self.fish_entries = entries
         self.rarity_by_name = rarities
-        self.matcher = FishNameMatcher(names, ALIASES, rarities)
+        aliases = ALIASES if self.category == "fish" else {}
+        self.matcher = FishNameMatcher(names, aliases, rarities)
 
+        badge_default = (10, 620, 180, 750)
+        text_default = (115, 660, 380, 730)
         self.badge_roi = _parse_roi(
-            cfg.get("catch.badge_roi", [10, 620, 180, 750]), (10, 620, 180, 750)
+            category_cfg.get("badge_roi")
+            if category_cfg.get("badge_roi") is not None
+            else cfg.get("catch.badge_roi", list(badge_default)),
+            badge_default,
         )
         self.text_roi = _parse_roi(
-            cfg.get("catch.text_roi", [115, 660, 380, 730]), (115, 660, 380, 730)
+            category_cfg.get("text_roi")
+            if category_cfg.get("text_roi") is not None
+            else cfg.get("catch.text_roi", list(text_default)),
+            text_default,
         )
         self.threshold = float(cfg.get("catch.match_threshold", 0.52))
         self.name_threshold = float(cfg.get("catch.name_match_threshold", 0.55))
@@ -370,12 +419,10 @@ class CatchMonitor:
     ):
         self.detector = detector
         self.log = log or (lambda message: None)
-        self.cooldown = float(cfg.get("catch.cooldown", 3.0))
         self.confirm_seconds = float(cfg.get("catch.confirm_seconds", 0.15))
         self.max_duration = float(cfg.get("catch.max_toast_seconds", 1.6))
         self.max_attempts = max(1, int(cfg.get("catch.max_ocr_attempts", 4)))
         self.strong_match_score = float(cfg.get("catch.strong_match_score", 0.80))
-        self._last_commit_t = -999.0
         self._last_ocr_error_t = -999.0
         self._active = False
         self._committed = False
@@ -384,14 +431,12 @@ class CatchMonitor:
         self._attempts: list[dict[str, Any]] = []
         self.last_badge_score = 0.0
 
-    def reset(self, clear_cooldown: bool = False) -> None:
+    def reset(self) -> None:
         self._active = False
         self._committed = False
         self._first_t = 0.0
         self._last_seen_t = 0.0
         self._attempts = []
-        if clear_cooldown:
-            self._last_commit_t = -999.0
 
     @staticmethod
     def _pick_best_from(attempts: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -411,7 +456,6 @@ class CatchMonitor:
 
     def _commit(self, attempt: dict[str, Any], now: float) -> dict[str, Any]:
         self._committed = True
-        self._last_commit_t = now
         name = attempt["name"]
         known = self.detector.matcher.is_known(name)
         return {
@@ -455,10 +499,7 @@ class CatchMonitor:
             self._attempts = []
         self._last_seen_t = now
 
-        # 同一次鱼获提示还没完全消失；冷却期内直接视为已处理，避免重复计数。
-        if now - self._last_commit_t < self.cooldown:
-            self._committed = True
-            return None
+        # 同一次提示未消失前不重复提交；提示消失后自动复位，下一次提示可立即记录。
         if self._committed:
             return None
 
@@ -469,7 +510,7 @@ class CatchMonitor:
                 raw, ocr_score = "", 0.0
                 if now - self._last_ocr_error_t >= 10.0:
                     self._last_ocr_error_t = now
-                    self.log(f"渔获统计 OCR 失败：{exc}")
+                    self.log(f"{self.detector.label} OCR 失败：{exc}")
             if raw:
                 name, match_score, matched = self.detector.match_name(raw)
                 if name:
@@ -505,8 +546,12 @@ class CatchStatsStore:
         path: Path,
         log: Callable[[str], None] | None = None,
         rarity_by_name: dict[str, str] | None = None,
+        label: str = "渔获统计",
+        unknown_name: str = "未识别物种",
     ):
         self.path = Path(path)
+        self.label = str(label or "渔获统计")
+        self.unknown_name = str(unknown_name or "未识别物种")
         self.log = log or (lambda message: None)
         self.rarity_by_name: dict[str, str] = {}
         for raw_name, rarity in (rarity_by_name or {}).items():
@@ -592,7 +637,7 @@ class CatchStatsStore:
         except FileNotFoundError:
             return self._empty_data()
         except Exception as exc:
-            self.log(f"读取渔获统计文件失败，使用空统计：{exc}")
+            self.log(f"读取{self.label}文件失败，使用空统计：{exc}")
             return self._empty_data()
 
     def _save_locked(self) -> None:
@@ -607,7 +652,7 @@ class CatchStatsStore:
         except Exception as exc:
             if not self._save_error_logged:
                 self._save_error_logged = True
-                self.log(f"保存渔获统计失败：{exc}")
+                self.log(f"保存{self.label}失败：{exc}")
 
     def reset_session(self) -> None:
         with self._lock:
@@ -616,7 +661,7 @@ class CatchStatsStore:
             self._session_started = time.time()
 
     def add(self, name: str, now: float | None = None) -> dict[str, Any]:
-        name = str(name or "").strip() or "未识别鱼种"
+        name = str(name or "").strip() or self.unknown_name
         ts = time.time() if now is None else float(now)
         with self._lock:
             self._data["total"] = int(self._data.get("total", 0)) + 1

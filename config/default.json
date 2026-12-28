@@ -10,7 +10,7 @@
   },
   "bite": {
     "template": "templates/bite_hook.png",
-    "threshold": 0.80,
+    "threshold": 0.9,
     "scales": [0.72, 0.75, 0.78]
   },
   "pickup": {
@@ -66,16 +66,33 @@
     "name_match_threshold": 0.55,
     "strong_match_score": 0.80,
     "confirm_seconds": 0.15,
-    "cooldown": 3.0,
     "max_toast_seconds": 1.6,
     "max_ocr_attempts": 4,
     "ocr_scale": 3.0,
     "scan_interval": 0.18,
     "data": "data/catch_stats.json",
     "fish_encyclopedia": "data/fish_encyclopedia.json",
-    "fish_names": "data/fish_names.json"
+    "categories": {
+      "fish": {
+        "label": "渔获统计",
+        "template": "templates/catch/catch_badge.png",
+        "data": "data/catch_stats.json",
+        "encyclopedia": "data/fish_encyclopedia.json"
+      },
+      "coast": {
+        "label": "赶海统计",
+        "template": "templates/catch/catch_badge.png",
+        "data": "data/coast_stats.json",
+        "encyclopedia": "data/coast_encyclopedia.json"
+      },
+      "insect": {
+        "label": "捉虫统计",
+        "template": "templates/catch/catch_badge.png",
+        "data": "data/insect_stats.json",
+        "encyclopedia": "data/insect_encyclopedia.json"
+      }
+    }
   },
-  "hold_seconds": 4.0,
   "scan_interval": 0.04,
   "cooldown": 1.0
 }

@@ -1,4 +1,4 @@
-"""BetterPP dashboard: sidebar + start / tasks / automation / settings pages."""
+"""BetterPP dashboard: sidebar + start / tasks / catch / fps / settings pages."""
 from __future__ import annotations
 
 import platform
@@ -7,8 +7,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageTk
 
-from .catch_stats import RARITY_ORDER
+from .catch_stats import CATEGORY_LABELS, CATEGORY_ORDER, RARITY_ORDER
 from .config import ROOT
+from .fps_unlock import DEFAULT_FPS, FPS_MAX, FPS_MIN, PRESET_FPS
 from .onboarding import (
     CREATOR_LINE,
     DISCLAIMER_TEXT,
@@ -285,15 +286,33 @@ def build_ui(app) -> None:
     # -- create switches --------------------------------------------------
     saved_tasks = getattr(app, "_saved_tasks", {}) or {}
     app.bite_var = tk.BooleanVar(value=bool(saved_tasks.get("bite", False)))
-    app.point_var = tk.BooleanVar(value=bool(saved_tasks.get("point", False)))
     app.pickup_var = tk.BooleanVar(value=bool(saved_tasks.get("pickup", False)))
     app.feed_var = tk.BooleanVar(value=bool(saved_tasks.get("feed", False)))
     app.recipe_var = tk.BooleanVar(value=bool(saved_tasks.get("recipe", False)))
-    app.catch_var = tk.BooleanVar(value=bool(saved_tasks.get("catch", False)))
+    app.catch_fish_var = tk.BooleanVar(
+        value=bool(saved_tasks.get("catch_fish", saved_tasks.get("catch", False)))
+    )
+    app.catch_coast_var = tk.BooleanVar(value=bool(saved_tasks.get("catch_coast", False)))
+    app.catch_insect_var = tk.BooleanVar(value=bool(saved_tasks.get("catch_insect", False)))
     app.minimize_var = tk.BooleanVar(value=bool(app._settings.get("minimize_panel", True)))
     app.pickup_mode_var = tk.StringVar(
         value=TAP_LABEL if getattr(app, "_pickup_mode", "hold") == "tap" else HOLD_LABEL
     )
+
+    # -- FPS page variables ------------------------------------------------
+    fps_cfg = app.fps_config
+    fps_snap = getattr(app, "_fps_snapshot", {}) or {}
+    app.fps_target_var = tk.StringVar(value=str(fps_cfg.get("target_fps", DEFAULT_FPS)))
+    app.fps_game_path_var = tk.StringVar(value=fps_cfg.resolve_game_path() or "")
+    app.fps_state_var = tk.StringVar(value="未开启")
+    app.fps_detail_var = tk.StringVar(value=str(fps_snap.get("detail", "")))
+    app.fps_pid_var = tk.StringVar(value="—")
+    app.fps_rva_var = tk.StringVar(value="—")
+    app.fps_effective_var = tk.StringVar(value="—")
+    app.fps_enabled_var = tk.BooleanVar(value=bool(fps_cfg.get("enabled", False)))
+    app.fps_auto_attach_var = tk.BooleanVar(value=bool(fps_cfg.get("auto_attach", True)))
+    app.fps_bg_enabled_var = tk.BooleanVar(value=bool(fps_cfg.get("background_enabled", False)))
+    app.fps_bg_fps_var = tk.StringVar(value=str(fps_cfg.get("background_fps", 30)))
 
     # -- sidebar ----------------------------------------------------------
     sidebar = tk.Frame(root, bg=SIDEBAR, width=280, highlightbackground=BORDER, highlightthickness=0)
@@ -353,13 +372,13 @@ def build_ui(app) -> None:
 
     nav_item("▶   启动", "start")
     nav_item("▤   独立任务", "tasks")
-    nav_item("◉   渔获统计", "catch_stats")
-    nav_item("⚙   自动化", "automation")
+    nav_item("◉   生物统计", "catch_stats")
+    nav_item("◈   帧率设置", "fps")
     nav_item("⚙   设置", "settings")
 
     hotkey_hint = str(app._settings.get("stop_hotkey", "F12"))
     app.sidebar_hotkey_label = tk.Label(
-        sidebar, text=f"{hotkey_hint} 随时停止\nv1.2 · 外部识别", bg=SIDEBAR, fg=SUBTLE,
+        sidebar, text=f"{hotkey_hint} 随时停止\nv1.3 · 外部识别", bg=SIDEBAR, fg=SUBTLE,
         font=fnt(13), justify=tk.LEFT,
     )
     app.sidebar_hotkey_label.pack(side=tk.BOTTOM, anchor=tk.W, padx=26, pady=22)
@@ -368,13 +387,13 @@ def build_ui(app) -> None:
     start = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
     tasks = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
     catch_stats = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
-    automation = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
+    fps = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
     settings = tk.Canvas(main, bg=BG, highlightthickness=0, bd=0)
     app._pages = {
         "start": start,
         "tasks": tasks,
         "catch_stats": catch_stats,
-        "automation": automation,
+        "fps": fps,
         "settings": settings,
     }
 
@@ -421,7 +440,7 @@ def build_ui(app) -> None:
         font=fnt(19),
     ).pack(side=tk.LEFT)
     app.start_catch_label = tk.Label(
-        ctl, text="渔获统计：本次运行 0 · 今日 0 · 累计 0（点击查看）", bg=CARD, fg=ACCENT,
+        ctl, text="生物统计：本次运行 0 · 今日 0 · 累计 0（点击查看）", bg=CARD, fg=ACCENT,
         font=fnt(14), anchor=tk.W, cursor="hand2",
     )
     app.start_catch_label.pack(anchor=tk.W, pady=(0, 12))
@@ -570,7 +589,7 @@ def build_ui(app) -> None:
     ).pack(anchor=tk.W)
     tk.Label(
         t_header,
-        text="自动咬钩/拾取/自动投喂/菜谱提示/渔获统计可独立组合；定点钓鱼在「自动化」页（菜谱提示与渔获统计均为只读，可随时同开）",
+        text="自动咬钩/拾取/自动投喂/菜谱提示/生物统计可独立组合，按需开启或关闭；生物统计包含渔获、赶海、捉虫三个可单独开关的分类，菜谱提示与生物统计均为只读",
         bg=BG, fg=MUTED, font=fnt(18),
         wraplength=1400, justify=tk.LEFT,
     ).pack(anchor=tk.W, pady=(6, 0))
@@ -667,7 +686,7 @@ def build_ui(app) -> None:
     )
     task_card(
         app.feed_var, "自动投喂",
-        "HUD 可见且数字区恰好是一位 0 后 3 秒按 Z；未生效 0.6 秒后立即补按第 2 次，之后等待恢复不再连按；自动定位，可与定点钓鱼同开",
+        "HUD 可见且数字区恰好是一位 0 后 3 秒按 Z；未生效 0.6 秒后立即补按第 2 次，之后等待恢复不再连按；自动定位",
         "feed",
     )
     task_card(
@@ -675,41 +694,76 @@ def build_ui(app) -> None:
         "检测到烹饪界面后自动识别菜名，在游戏画面直接叠加所需食材与厨具（只读，不发送按键）",
         "recipe",
     )
-    task_card(
-        app.catch_var, "渔获统计",
-        "识别鱼获提示并参考《星布谷地鱼类图鉴》统计本次运行鱼种与稀有度；杂项单独列出（只读，不发送按键）",
-        "catch",
+    bio_card = RoundedBox(
+        tasks, fill=CARD, outline=BORDER, radius=14, bg=BG,
+        padx=6, pady=6,
     )
+    bio_card.pack(fill=tk.X, padx=PAD, pady=10)
+    bio_inner = tk.Frame(bio_card.inner, bg=CARD)
+    bio_inner.pack(fill=tk.X, padx=20, pady=12)
+    tk.Label(
+        bio_inner, text="生物统计", bg=CARD, fg=TEXT,
+        font=fnt(21, True),
+    ).pack(anchor=tk.W)
+    tk.Label(
+        bio_inner,
+        text="识别提示并参考对应图鉴统计本次运行物种与稀有度；三个分类可分别开启或关闭（只读，不发送按键）",
+        bg=CARD, fg=MUTED, font=fnt(15), justify=tk.LEFT, wraplength=1120,
+    ).pack(anchor=tk.W, pady=(4, 8))
+    bio_specs = {
+        "fish": ("渔获统计", "使用鱼类图鉴，统计钓鱼成功的本次运行鱼种与稀有度"),
+        "coast": ("赶海统计", "使用海岸生物图鉴，统计赶海成功的本次运行海岸生物与稀有度"),
+        "insect": ("捉虫统计", "使用昆虫图鉴，统计捕虫成功的本次运行昆虫与稀有度"),
+    }
+    for category in CATEGORY_ORDER:
+        title, desc = bio_specs[category]
+        row = tk.Frame(bio_inner, bg=CARD)
+        row.pack(fill=tk.X, pady=7)
+        var = getattr(app, f"catch_{category}_var")
+        task_key = f"catch_{category}"
+        make_toggle(
+            row, var, command=lambda k=task_key: app._on_task_toggle(k),
+            width=64, height=34, bg=CARD,
+        ).pack(side=tk.LEFT, padx=(0, 18))
+        text_box = tk.Frame(row, bg=CARD)
+        text_box.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(
+            text_box, text=title, bg=CARD, fg=TEXT, font=fnt(18, True),
+        ).pack(anchor=tk.W)
+        tk.Label(
+            text_box, text=desc, bg=CARD, fg=MUTED, font=fnt(14),
+            justify=tk.LEFT, wraplength=1080,
+        ).pack(anchor=tk.W, pady=(2, 0))
 
-    # ================= catch stats page ================================
+# ================= bio stats page ==================================
     c_header = tk.Frame(catch_stats, bg=BG)
     c_header.pack(fill=tk.X, padx=PAD, pady=(26, 4))
     tk.Label(
-        c_header, text="渔获统计", bg=BG, fg=TEXT,
+        c_header, text="生物统计", bg=BG, fg=TEXT,
         font=fnt(40, True),
     ).pack(side=tk.LEFT)
     tk.Label(
-        c_header, text="参考鱼类图鉴识别鱼种，统计本次运行稀有度", bg=BG, fg=MUTED,
+        c_header, text="参考鱼类、海岸生物与昆虫图鉴，统计本次运行物种与稀有度", bg=BG, fg=MUTED,
         font=fnt(19),
     ).pack(side=tk.LEFT, padx=(20, 0), pady=(14, 0))
-    app._catch_live_var = tk.StringVar(value="未运行")
+    app._catch_live_var = tk.StringVar(value="生物统计未运行")
     tk.Label(
         c_header, textvariable=app._catch_live_var, bg=BG, fg=SUBTLE,
         font=fnt(15),
     ).pack(side=tk.RIGHT, pady=(18, 0))
 
     c_toolbar = tk.Frame(catch_stats, bg=BG)
-    c_toolbar.pack(fill=tk.X, padx=PAD, pady=(8, 12))
+    c_toolbar.pack(fill=tk.X, padx=PAD, pady=(8, 8))
     tk.Label(
         c_toolbar,
-        text="开启「独立任务 → 渔获统计」并点击开始运行后自动累计；仅在游戏窗口位于前台时识别。",
+        text="开启「独立任务 → 生物统计」中对应分类并点击开始运行后自动累计；仅在游戏窗口位于前台时识别。",
         bg=BG, fg=MUTED, font=fnt(15),
     ).pack(side=tk.LEFT, pady=(6, 0))
     small_button(
         c_toolbar, "打开数据目录", lambda: app._open_folder("data")
     ).pack(side=tk.RIGHT, padx=(10, 0))
     small_button(
-        c_toolbar, "清空全部统计", app._clear_catch_stats, danger=True
+        c_toolbar, "清空当前统计", app._clear_catch_stats, danger=True
     ).pack(side=tk.RIGHT, padx=(10, 0))
     app._catch_file_var = tk.StringVar(value="统计文件：data/catch_stats.json")
     tk.Label(
@@ -717,15 +771,39 @@ def build_ui(app) -> None:
         font=fnt(13),
     ).pack(side=tk.RIGHT, padx=(10, 0), pady=(6, 0))
 
+    # category tabs: 渔获统计 / 赶海统计 / 捉虫统计
+    c_tabs = tk.Frame(catch_stats, bg=BG)
+    c_tabs.pack(fill=tk.X, padx=PAD, pady=(0, 12))
+    app._catch_tab_buttons = {}
+
+    def switch_catch_tab(category: str) -> None:
+        if category not in CATEGORY_ORDER:
+            return
+        app._catch_category = category
+        refresh_catch_page()
+
+    for category in CATEGORY_ORDER:
+        btn = RoundedButton(
+            c_tabs,
+            text=CATEGORY_LABELS[category],
+            command=lambda c=category: switch_catch_tab(c),
+            font=fnt(16, True),
+            fill=CARD, fg=TEXT, hover_fill=BTN_HOVER, outline=BORDER,
+            radius=12, padx=24, pady=9, canvas_bg=BG,
+        )
+        btn.pack(side=tk.LEFT, padx=(0, 10))
+        app._catch_tab_buttons[category] = btn
+
     # summary tiles
     c_summary = tk.Frame(catch_stats, bg=BG)
     c_summary.pack(fill=tk.X, padx=PAD, pady=(0, 14))
     app._catch_summary_vars = {}
+    app._catch_summary_title_labels = {}
     summary_specs = [
         ("today", "今日渔获", "按本地日期自动归零"),
         ("session", "本次运行", "每次开始运行重新计数"),
         ("total", "累计渔获", "永久保存，除非手动清空"),
-        ("distinct", "已收集鱼种", "累计已收录不同鱼种数"),
+        ("distinct", "已收集种类", "累计已收录不同种类数"),
     ]
     for col, (key, title, hint) in enumerate(summary_specs):
         c_summary.columnconfigure(col, weight=1, uniform="catch_summary")
@@ -736,9 +814,11 @@ def build_ui(app) -> None:
         tile.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 14, 0))
         inner = tk.Frame(tile.inner, bg=CARD)
         inner.pack(fill=tk.BOTH, expand=True, padx=16, pady=10)
-        tk.Label(
+        title_label = tk.Label(
             inner, text=title, bg=CARD, fg=MUTED, font=fnt(15),
-        ).pack(anchor=tk.W)
+        )
+        title_label.pack(anchor=tk.W)
+        app._catch_summary_title_labels[key] = title_label
         var = tk.StringVar(value="0")
         app._catch_summary_vars[key] = var
         tk.Label(
@@ -749,7 +829,7 @@ def build_ui(app) -> None:
             inner, text=hint, bg=CARD, fg=SUBTLE, font=fnt(12),
         ).pack(anchor=tk.W)
 
-    # rarity counts for the current run (unknown fish excluded from rarities)
+    # rarity counts for the current run (unknown entries excluded from rarities)
     is_light = BG == "#f5f7fb"
     rarity_colors = {
         RARITY_ORDER[0]: TEXT,
@@ -787,7 +867,7 @@ def build_ui(app) -> None:
             inner, text=hint, bg=CARD, fg=SUBTLE, font=fnt(12),
         ).pack(anchor=tk.W)
 
-    # body: known species (current run) | unknown species + recent catches
+    # body: known species (current run) | unknown species + recent records
     c_body = tk.Frame(catch_stats, bg=BG)
     c_body.pack(fill=tk.BOTH, expand=True, padx=PAD, pady=(0, 12))
     c_body.rowconfigure(0, weight=1)
@@ -813,8 +893,10 @@ def build_ui(app) -> None:
         inner.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill=tk.X, pady=(0, 8))
-        tk.Label(head, text=title, bg=CARD, fg=TEXT, font=fnt(20, True)).pack(side=tk.LEFT)
-        tk.Label(head, text=hint, bg=CARD, fg=SUBTLE, font=fnt(13)).pack(side=tk.RIGHT, pady=(6, 0))
+        title_label = tk.Label(head, text=title, bg=CARD, fg=TEXT, font=fnt(20, True))
+        title_label.pack(side=tk.LEFT)
+        hint_label = tk.Label(head, text=hint, bg=CARD, fg=SUBTLE, font=fnt(13))
+        hint_label.pack(side=tk.RIGHT, pady=(6, 0))
         body = tk.Frame(inner, bg=LOG_BG)
         body.pack(fill=tk.BOTH, expand=True)
         canvas = tk.Canvas(body, bg=LOG_BG, highlightthickness=0, bd=0)
@@ -845,24 +927,40 @@ def build_ui(app) -> None:
 
         canvas.bind("<MouseWheel>", on_wheel)
         list_inner.bind("<MouseWheel>", on_wheel)
-        return list_inner, on_wheel
+        return list_inner, on_wheel, title_label, hint_label
 
-    app._catch_species_box, app._catch_species_wheel = make_list_panel(
+    (
+        app._catch_species_box,
+        app._catch_species_wheel,
+        app._catch_species_title_label,
+        app._catch_species_hint_label,
+    ) = make_list_panel(
         c_body, "鱼种统计", "仅本次运行的数据 · 按数量排序", row=0, column=0, padx=(0, 14)
     )
-    app._catch_unknown_box, app._catch_unknown_wheel = make_list_panel(
+    (
+        app._catch_unknown_box,
+        app._catch_unknown_wheel,
+        _unknown_title,
+        _unknown_hint,
+    ) = make_list_panel(
         right_col, "杂项", "识别到但不在图鉴中 · 单独列出",
         row=0, column=0, pady=(0, 14),
     )
-    app._catch_recent_box, app._catch_recent_wheel = make_list_panel(
+    (
+        app._catch_recent_box,
+        app._catch_recent_wheel,
+        app._catch_recent_title_label,
+        app._catch_recent_hint_label,
+    ) = make_list_panel(
         right_col, "最近渔获", "最新 30 条记录（历史保存）", row=1, column=0
     )
 
     c_footer = tk.Frame(catch_stats, bg=BG)
     c_footer.pack(fill=tk.X, padx=PAD, pady=(0, 18))
+    app._catch_footer_var = tk.StringVar(value="")
     tk.Label(
         c_footer,
-        text="提示：鱼名按 data/fish_encyclopedia.json（139 种鱼及稀有度）匹配；不在图鉴中的鱼种单独列为「杂项」，不计入稀有度。",
+        textvariable=app._catch_footer_var,
         bg=BG, fg=SUBTLE, font=fnt(13),
     ).pack(anchor=tk.W)
 
@@ -874,11 +972,71 @@ def build_ui(app) -> None:
         for child in widget.winfo_children():
             _bind_wheel_tree(child, handler)
 
+    def _category_texts(category: str) -> dict[str, str]:
+        if category == "coast":
+            return {
+                "today": "今日赶海",
+                "total": "累计赶海",
+                "distinct": "已收集海岸生物",
+                "species": "海岸生物统计",
+                "recent": "最近赶海",
+                "unit": "海岸生物",
+            }
+        if category == "insect":
+            return {
+                "today": "今日捉虫",
+                "total": "累计捉虫",
+                "distinct": "已收集昆虫",
+                "species": "昆虫统计",
+                "recent": "最近捉虫",
+                "unit": "昆虫",
+            }
+        return {
+            "today": "今日渔获",
+            "total": "累计渔获",
+            "distinct": "已收集鱼种",
+            "species": "鱼种统计",
+            "recent": "最近渔获",
+            "unit": "鱼种",
+        }
+
     def refresh_catch_page() -> None:
+        category = getattr(app, "_catch_category", "fish")
+        if category not in CATEGORY_ORDER:
+            category = "fish"
+            app._catch_category = category
+        store = app.catch_stores.get(category)
+        if store is None:
+            return
         try:
-            snap = app.catch_store.snapshot()
+            snap = store.snapshot()
         except Exception:
             return
+        label = CATEGORY_LABELS.get(category, category)
+        texts = _category_texts(category)
+
+        for tab_key, btn in getattr(app, "_catch_tab_buttons", {}).items():
+            try:
+                if tab_key == category:
+                    btn.configure(
+                        fill=ACCENT, fg=ON_ACCENT,
+                        hover_fill=ACCENT_HOVER, outline=ACCENT,
+                    )
+                else:
+                    btn.configure(
+                        fill=CARD, fg=TEXT,
+                        hover_fill=BTN_HOVER, outline=BORDER,
+                    )
+            except Exception:
+                pass
+        if hasattr(app, "_catch_summary_title_labels"):
+            app._catch_summary_title_labels["today"].configure(text=texts["today"])
+            app._catch_summary_title_labels["total"].configure(text=texts["total"])
+            app._catch_summary_title_labels["distinct"].configure(text=texts["distinct"])
+        if hasattr(app, "_catch_species_title_label"):
+            app._catch_species_title_label.configure(text=texts["species"])
+        if hasattr(app, "_catch_recent_title_label"):
+            app._catch_recent_title_label.configure(text=texts["recent"])
         if hasattr(app, "_catch_summary_vars"):
             app._catch_summary_vars["today"].set(str(snap["today_total"]))
             app._catch_summary_vars["session"].set(str(snap["session_total"]))
@@ -895,11 +1053,10 @@ def build_ui(app) -> None:
                 app._catch_rarity_vars[unknown_key].set(
                     str(int(snap.get("session_unknown_total", 0)))
                 )
-        monitoring = bool(app.running and app._catch_enabled)
+        enabled_map = app._catch_enabled_map() if hasattr(app, "_catch_enabled_map") else {}
+        monitoring = bool(app.running and any(enabled_map.values()))
         if hasattr(app, "_catch_live_var"):
-            app._catch_live_var.set(
-                "渔获统计运行中" if monitoring else "渔获统计未运行"
-            )
+            app._catch_live_var.set("生物统计运行中" if monitoring else "生物统计未运行")
         if hasattr(app, "_catch_file_var"):
             try:
                 rel = Path(snap.get("path", "")).relative_to(ROOT)
@@ -908,14 +1065,35 @@ def build_ui(app) -> None:
                 app._catch_file_var.set(f"统计文件：{snap.get('path', '')}")
         if hasattr(app, "start_catch_label"):
             try:
+                total_session = 0
+                total_today = 0
+                total_all = 0
+                for cat_store in app.catch_stores.values():
+                    cat_snap = cat_store.snapshot()
+                    total_session += int(cat_snap["session_total"])
+                    total_today += int(cat_snap["today_total"])
+                    total_all += int(cat_snap["total"])
                 app.start_catch_label.configure(
                     text=(
-                        f"渔获统计：本次运行 {snap['session_total']} · 今日 {snap['today_total']}"
-                        f" · 累计 {snap['total']}（点击查看）"
+                        f"生物统计：本次运行 {total_session} · 今日 {total_today}"
+                        f" · 累计 {total_all}（点击查看）"
                     )
                 )
             except Exception:
                 pass
+        if hasattr(app, "_catch_footer_var"):
+            detector = app.catch_detectors.get(category)
+            count = len(getattr(detector, "fish_entries", [])) if detector is not None else 0
+            enc_rel = ""
+            if detector is not None:
+                try:
+                    enc_rel = Path(detector.encyclopedia_path).relative_to(ROOT).as_posix()
+                except Exception:
+                    enc_rel = str(detector.encyclopedia_path)
+            app._catch_footer_var.set(
+                f"提示：{label}按 {enc_rel or '对应图鉴'}（{count} 种及稀有度）匹配；"
+                "不在图鉴中的名称单独列为「杂项」，不计入稀有度。"
+            )
 
         species_box = getattr(app, "_catch_species_box", None)
         if species_box is not None:
@@ -964,12 +1142,15 @@ def build_ui(app) -> None:
             if not known_rows and not unknown_rows:
                 tk.Label(
                     species_box,
-                    text="本次运行暂无渔获记录\n开启渔获统计并开始运行后，识别到的鱼种会显示在这里。",
+                    text=(
+                        f"本次运行暂无{label}记录\n"
+                        f"开启{label}并开始运行后，识别到的{texts['unit']}会显示在这里。"
+                    ),
                     bg=LOG_BG, fg=SUBTLE, font=fnt(15), justify=tk.LEFT, padx=18, pady=20,
                 ).pack(anchor=tk.W)
             elif not known_rows:
                 tk.Label(
-                    species_box, text="本次运行暂无已收录鱼种",
+                    species_box, text=f"本次运行暂无已收录{texts['unit']}",
                     bg=LOG_BG, fg=SUBTLE, font=fnt(15), justify=tk.LEFT, padx=18, pady=14,
                 ).pack(anchor=tk.W)
             else:
@@ -1030,7 +1211,7 @@ def build_ui(app) -> None:
             recent = snap.get("recent", [])
             if not recent:
                 tk.Label(
-                    recent_box, text="暂无最近渔获记录",
+                    recent_box, text="暂无最近记录",
                     bg=LOG_BG, fg=SUBTLE, font=fnt(15), justify=tk.LEFT, padx=18, pady=20,
                 ).pack(anchor=tk.W)
             else:
@@ -1068,24 +1249,347 @@ def build_ui(app) -> None:
     app._refresh_catch_page = refresh_catch_page
     refresh_catch_page()
 
-    # ================= automation page =================================
-    a_header = tk.Frame(automation, bg=BG)
-    a_header.pack(fill=tk.X, padx=PAD, pady=(26, 12))
-    tk.Label(
-        a_header, text="自动化", bg=BG, fg=TEXT,
-        font=fnt(40, True),
-    ).pack(anchor=tk.W)
-    tk.Label(
-        a_header,
-        text="完整自动流程：定点钓鱼会识别鱼影并控制鼠标/视角，开启时会关闭自动咬钩/拾取；自动投喂、菜谱提示、渔获统计可同时运行",
-        bg=BG, fg=MUTED, font=fnt(18),
-        wraplength=1400, justify=tk.LEFT,
-    ).pack(anchor=tk.W, pady=(6, 0))
-    task_card(
-        app.point_var, "定点钓鱼",
-        "完整自动找鱼、转向、抛竿、咬钩、收竿（会关闭自动咬钩/拾取；自动投喂、菜谱提示、渔获统计可同时运行）",
-        "point", parent=automation,
+    # ================= fps page ========================================
+    fps_host = fps
+    fps_scroll = tk.Canvas(fps_host, bg=BG, highlightthickness=0, bd=0)
+    fps_scrollbar = tk.Scrollbar(
+        fps_host, orient=tk.VERTICAL, command=fps_scroll.yview,
+        bg=CARD, troughcolor=BG, activebackground=BORDER,
+        relief=tk.FLAT, bd=0, width=14,
     )
+    fps_scroll.configure(yscrollcommand=fps_scrollbar.set)
+    fps_scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+    fps_scroll.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    fps = tk.Frame(fps_scroll, bg=BG)
+    fps_win = fps_scroll.create_window((0, 0), window=fps, anchor="nw")
+    fps.bind(
+        "<Configure>",
+        lambda _e: fps_scroll.configure(scrollregion=fps_scroll.bbox("all")),
+    )
+    fps_scroll.bind(
+        "<Configure>",
+        lambda e: fps_scroll.itemconfigure(fps_win, width=e.width),
+    )
+
+    def fps_wheel_handler(event):
+        try:
+            fps_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        except Exception:
+            pass
+
+    def bind_fps_wheel(widget):
+        try:
+            widget.bind("<MouseWheel>", fps_wheel_handler, add="+")
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            bind_fps_wheel(child)
+
+    f_header = tk.Frame(fps, bg=BG)
+    f_header.pack(fill=tk.X, padx=PAD, pady=(26, 10))
+    tk.Label(
+        f_header, text="帧率设置", bg=BG, fg=TEXT,
+        font=fnt(40, True),
+    ).pack(side=tk.LEFT)
+    tk.Label(
+        f_header, text="运行时解锁帧率上限，不改游戏文件与存档", bg=BG, fg=MUTED,
+        font=fnt(19),
+    ).pack(side=tk.LEFT, padx=(20, 0), pady=(14, 0))
+    tk.Label(
+        f_header, text="v1.3 · 运行时特征写入", bg=BG, fg=SUBTLE,
+        font=fnt(15),
+    ).pack(side=tk.RIGHT, pady=(18, 0))
+
+    # status card
+    f_status_box = RoundedBox(
+        fps, fill=CARD, outline=BORDER, radius=16, bg=BG,
+        padx=6, pady=6, auto_height=True, width=1,
+    )
+    f_status_box.pack(fill=tk.X, padx=PAD, pady=(0, 14))
+    st_inner = tk.Frame(f_status_box.inner, bg=CARD)
+    st_inner.pack(fill=tk.X, padx=20, pady=14)
+    st_left = tk.Frame(st_inner, bg=CARD)
+    st_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+    st_title_row = tk.Frame(st_left, bg=CARD)
+    st_title_row.pack(anchor=tk.W)
+    tk.Label(
+        st_title_row, text="当前状态", bg=CARD, fg=MUTED, font=fnt(14),
+    ).pack(side=tk.LEFT, padx=(0, 14))
+    tk.Label(
+        st_title_row, textvariable=app.fps_state_var, bg=CARD, fg=ACCENT,
+        font=fnt(23, True),
+    ).pack(side=tk.LEFT)
+    fps_detail_label = tk.Label(
+        st_left, textvariable=app.fps_detail_var, bg=CARD, fg=MUTED,
+        font=fnt(14), justify=tk.LEFT, anchor=tk.W,
+    )
+    fps_detail_label.pack(anchor=tk.W, fill=tk.X, pady=(6, 0))
+    st_left.bind(
+        "<Configure>",
+        lambda e, lab=fps_detail_label: lab.configure(wraplength=max(240, e.width - 16)),
+        add="+",
+    )
+
+    st_metrics = tk.Frame(st_inner, bg=CARD)
+    st_metrics.pack(side=tk.RIGHT, padx=(22, 0))
+    for col, (label, var) in enumerate((
+        ("游戏 PID", app.fps_pid_var),
+        ("当前写入上限", app.fps_effective_var),
+        ("目标 RVA", app.fps_rva_var),
+    )):
+        tile = tk.Frame(
+            st_metrics, bg=CARD2, highlightbackground=BORDER, highlightthickness=1,
+        )
+        tile.grid(row=0, column=col, padx=(0 if col == 0 else 10, 0), sticky="nsew")
+        tk.Label(
+            tile, text=label, bg=CARD2, fg=SUBTLE, font=fnt(12),
+        ).pack(anchor=tk.W, padx=14, pady=(8, 0))
+        tk.Label(
+            tile, textvariable=var, bg=CARD2, fg=TEXT, font=fnt(17, True),
+        ).pack(anchor=tk.W, padx=14, pady=(2, 9))
+
+    def fps_card(parent, title: str, desc: str | None = None):
+        box = RoundedBox(
+            parent, fill=CARD, outline=BORDER, radius=14, bg=BG,
+            padx=6, pady=6, auto_height=True, width=1,
+        )
+        box.pack(fill=tk.X, pady=(0, 14))
+        inner = tk.Frame(box.inner, bg=CARD)
+        inner.pack(fill=tk.X, padx=20, pady=14)
+        tk.Label(inner, text=title, bg=CARD, fg=TEXT, font=fnt(21, True)).pack(anchor=tk.W)
+        if desc:
+            dl = tk.Label(
+                inner, text=desc, bg=CARD, fg=MUTED, font=fnt(14),
+                justify=tk.LEFT, anchor=tk.W,
+            )
+            dl.pack(anchor=tk.W, fill=tk.X, pady=(4, 10))
+            inner.bind(
+                "<Configure>",
+                lambda e, lab=dl: lab.configure(wraplength=max(220, e.width - 8)),
+                add="+",
+            )
+        return inner
+
+    def fps_entry(parent, var, width=8):
+        return tk.Entry(
+            parent, textvariable=var, width=width, bg=INPUT_BG, fg=TEXT,
+            insertbackground=TEXT, relief=tk.FLAT, bd=0,
+            highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+            font=fnt(17, True), justify=tk.CENTER,
+        )
+
+    def fps_toggle_row(parent, title: str, desc: str, var, command):
+        row = tk.Frame(parent, bg=CARD)
+        row.pack(fill=tk.X, pady=7)
+        left = tk.Frame(row, bg=CARD)
+        left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(left, text=title, bg=CARD, fg=TEXT, font=fnt(16, True)).pack(anchor=tk.W)
+        dl = tk.Label(
+            left, text=desc, bg=CARD, fg=MUTED, font=fnt(13),
+            justify=tk.LEFT, anchor=tk.W,
+        )
+        dl.pack(anchor=tk.W, fill=tk.X, pady=(2, 0))
+        left.bind(
+            "<Configure>",
+            lambda e, lab=dl: lab.configure(wraplength=max(160, e.width - 10)),
+            add="+",
+        )
+        make_toggle(
+            row, var, command=command, width=58, height=29, bg=CARD,
+        ).pack(side=tk.RIGHT, padx=(12, 0))
+
+    # master switch card
+    f_enable_box = RoundedBox(
+        fps, fill=CARD, outline=BORDER, radius=14, bg=BG,
+        padx=6, pady=6, auto_height=True, width=1,
+    )
+    f_enable_box.pack(fill=tk.X, padx=PAD, pady=(0, 14))
+    en_inner = tk.Frame(f_enable_box.inner, bg=CARD)
+    en_inner.pack(fill=tk.X, padx=20, pady=12)
+    en_left = tk.Frame(en_inner, bg=CARD)
+    en_left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+    tk.Label(
+        en_left, text="启用帧率设置", bg=CARD, fg=TEXT, font=fnt(21, True),
+    ).pack(anchor=tk.W)
+    en_desc = tk.Label(
+        en_left,
+        text="总开关默认关闭。开启后才会接管游戏进程并写入帧率；关闭时会立即停止写入并把帧率变量恢复为游戏默认值。",
+        bg=CARD, fg=MUTED, font=fnt(14), justify=tk.LEFT, anchor=tk.W,
+    )
+    en_desc.pack(anchor=tk.W, fill=tk.X, pady=(4, 0))
+    en_left.bind(
+        "<Configure>",
+        lambda e, lab=en_desc: lab.configure(wraplength=max(220, e.width - 8)),
+        add="+",
+    )
+    make_toggle(
+        en_inner, app.fps_enabled_var, command=app._fps_toggle_enabled,
+        width=64, height=32, bg=CARD,
+    ).pack(side=tk.RIGHT, padx=(12, 0))
+
+    f_body = tk.Frame(fps, bg=BG)
+    f_body.pack(fill=tk.BOTH, expand=True, padx=PAD, pady=(0, 22))
+    f_body.columnconfigure(0, weight=3, uniform="fps_body")
+    f_body.columnconfigure(1, weight=2, uniform="fps_body")
+    f_body.rowconfigure(0, weight=1)
+
+    f_left = tk.Frame(f_body, bg=BG)
+    f_left.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+    f_right = tk.Frame(f_body, bg=BG)
+    f_right.grid(row=0, column=1, sticky="nsew")
+
+    # target FPS card
+    card = fps_card(
+        f_left, "帧率上限",
+        "选择常用预设，或输入1–1000之间的整数帧率；修改后立即写入已接管的游戏进程。",
+    )
+    preset_row = tk.Frame(card, bg=CARD)
+    preset_row.pack(fill=tk.X, pady=(0, 10))
+    tk.Label(preset_row, text="常用预设", bg=CARD, fg=MUTED, font=fnt(14)).pack(
+        side=tk.LEFT, padx=(0, 10)
+    )
+    for preset in PRESET_FPS:
+        small_button(
+            preset_row, str(preset), lambda v=preset: app._fps_select_preset(v)
+        ).pack(side=tk.LEFT, padx=(0, 8))
+    custom_row = tk.Frame(card, bg=CARD)
+    custom_row.pack(fill=tk.X, pady=(2, 6))
+    tk.Label(custom_row, text="自定义", bg=CARD, fg=MUTED, font=fnt(14)).pack(
+        side=tk.LEFT, padx=(0, 10)
+    )
+    target_entry = fps_entry(custom_row, app.fps_target_var, width=8)
+    target_entry.pack(side=tk.LEFT, ipady=6)
+    target_entry.bind("<Return>", lambda _e: app._fps_apply_target())
+    tk.Label(custom_row, text="FPS", bg=CARD, fg=MUTED, font=fnt(14)).pack(
+        side=tk.LEFT, padx=(8, 14)
+    )
+    small_button(custom_row, "应用上限", app._fps_apply_target, primary=True).pack(
+        side=tk.LEFT
+    )
+    vsync_hint = tk.Label(
+        card,
+        text="提示：请先在游戏「设置→图像」中关闭垂直同步，否则帧率上限不会生效。",
+        bg=CARD, fg=WARN_FG, font=fnt(13), justify=tk.LEFT, anchor=tk.W,
+    )
+    vsync_hint.pack(anchor=tk.W, fill=tk.X, pady=(6, 0))
+    card.bind(
+        "<Configure>",
+        lambda e, lab=vsync_hint: lab.configure(wraplength=max(220, e.width - 8)),
+        add="+",
+    )
+
+    # game path + controls card
+    card = fps_card(
+        f_left, "游戏与接管",
+        "BetterPP只读写游戏运行时内存中的帧率变量，不修改游戏文件、存档或配置。",
+    )
+    path_head = tk.Frame(card, bg=CARD)
+    path_head.pack(fill=tk.X)
+    tk.Label(
+        path_head, text="游戏主程序（PetitPlanet.exe）", bg=CARD, fg=MUTED, font=fnt(14),
+    ).pack(side=tk.LEFT)
+    small_button(path_head, "选择游戏", app._fps_choose_game).pack(side=tk.RIGHT)
+    small_button(path_head, "自动识别", app._fps_detect_game).pack(side=tk.RIGHT, padx=(0, 6))
+    path_entry = tk.Entry(
+        card, textvariable=app.fps_game_path_var, bg=INPUT_BG, fg=TEXT,
+        insertbackground=TEXT, relief=tk.FLAT, bd=0,
+        highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT,
+        font=fnt(13),
+    )
+    path_entry.pack(fill=tk.X, ipady=6, pady=(6, 12))
+
+    ctrl_row = tk.Frame(card, bg=CARD)
+    ctrl_row.pack(fill=tk.X, pady=(0, 4))
+    app._fps_launch_btn = small_button(
+        ctrl_row, "启动游戏并解锁", app._fps_launch, primary=True
+    )
+    app._fps_launch_btn.pack(side=tk.LEFT, padx=(0, 8))
+    app._fps_attach_btn = small_button(ctrl_row, "接管已运行", app._fps_attach)
+    app._fps_attach_btn.pack(side=tk.LEFT, padx=(0, 8))
+    app._fps_pause_btn = small_button(ctrl_row, "暂停 / 恢复", app._fps_toggle_pause)
+    app._fps_pause_btn.pack(side=tk.LEFT, padx=(0, 8))
+    app._fps_stop_btn = small_button(ctrl_row, "停止写入", app._fps_stop, danger=True)
+    app._fps_stop_btn.pack(side=tk.LEFT)
+    ctrl_hint = tk.Label(
+        card,
+        text="请先打开上方「启用帧率设置」总开关。未检测到游戏时，「接管已运行」会提示先启动游戏；「启动游戏并解锁」会自动启动并等待 Unity 引擎加载。",
+        bg=CARD, fg=SUBTLE, font=fnt(13), justify=tk.LEFT, anchor=tk.W,
+    )
+    ctrl_hint.pack(anchor=tk.W, fill=tk.X, pady=(6, 0))
+    card.bind(
+        "<Configure>",
+        lambda e, lab=ctrl_hint: lab.configure(wraplength=max(220, e.width - 8)),
+        add="+",
+    )
+
+    # auto attach & background card
+    card = fps_card(
+        f_right, "自动接管",
+        "自动接管开启后检测到游戏启动会自动接管；关闭后需手动点击「启动游戏并解锁」或「接管已运行」。设置保存在 config/fps.json。",
+    )
+    fps_toggle_row(
+        card, "自动接管",
+        "检测到《星布谷地》启动后自动接管；游戏退出后重新等待下一次启动。",
+        app.fps_auto_attach_var, app._fps_toggle_auto_attach,
+    )
+
+    # background FPS card
+    card = fps_card(
+        f_right, "后台降帧",
+        "游戏窗口失焦或最小化时，自动把帧率上限降低到指定值；回到游戏后恢复目标上限。",
+    )
+    fps_toggle_row(
+        card, "启用后台降帧",
+        "仅对已接管的游戏生效；实际写入值取目标上限与后台上限中的较小值。",
+        app.fps_bg_enabled_var, app._fps_toggle_background,
+    )
+    bg_row = tk.Frame(card, bg=CARD)
+    bg_row.pack(fill=tk.X, pady=(6, 0))
+    tk.Label(bg_row, text="后台帧率上限", bg=CARD, fg=MUTED, font=fnt(14)).pack(
+        side=tk.LEFT, padx=(0, 10)
+    )
+    bg_entry = fps_entry(bg_row, app.fps_bg_fps_var, width=7)
+    bg_entry.pack(side=tk.LEFT, ipady=5)
+    bg_entry.bind("<Return>", lambda _e: app._fps_apply_bg_fps())
+    tk.Label(bg_row, text="FPS", bg=CARD, fg=MUTED, font=fnt(14)).pack(
+        side=tk.LEFT, padx=(8, 14)
+    )
+    small_button(bg_row, "应用", app._fps_apply_bg_fps).pack(side=tk.LEFT)
+
+    # requirements / risk notice
+    warn_box = RoundedBox(
+        f_right, fill=WARN_BG, outline=WARN_BORDER, radius=14, bg=BG,
+        padx=6, pady=6, auto_height=True, width=1,
+    )
+    warn_box.pack(fill=tk.X)
+    warn_inner = tk.Frame(warn_box.inner, bg=WARN_BG)
+    warn_inner.pack(fill=tk.X, padx=20, pady=14)
+    tk.Label(
+        warn_inner, text="使用前请确认", bg=WARN_BG, fg=WARN_FG,
+        font=fnt(19, True),
+    ).pack(anchor=tk.W)
+    warn_items = (
+        "①需在游戏「设置→图像」中关闭垂直同步（关闭后可能出现画面撕裂）。",
+        "②BetterPP需要管理员权限才能打开游戏进程并写入帧率变量。",
+        "③仅修改运行时帧率，不改游戏文件、存档或配置；停止或退出BetterPP会恢复默认值。",
+        "④游戏更新后特征码可能失效，届时会提示「未找到帧率特征码」。",
+        "⑤该功能通过写入游戏进程内存实现，请自行评估游戏条款与账号风险。",
+    )
+    for item in warn_items:
+        wl = tk.Label(
+            warn_inner, text=item, bg=WARN_BG, fg=TEXT,
+            font=fnt(13), justify=tk.LEFT, anchor=tk.W,
+        )
+        wl.pack(anchor=tk.W, fill=tk.X, pady=(5, 0))
+        warn_inner.bind(
+            "<Configure>",
+            lambda e, lab=wl: lab.configure(wraplength=max(220, e.width - 8)),
+            add="+",
+        )
+
+    app._apply_fps_snapshot()
+    app._fps_update_controls_state()
+    bind_fps_wheel(fps)
 
     # ================= settings page ===================================
     st_header = tk.Frame(settings, bg=BG)
@@ -1294,21 +1798,13 @@ def build_ui(app) -> None:
             bg=CARD, fg=SUBTLE, font=fnt(13),
         ).pack(anchor=tk.W, pady=(2, 4))
 
-        card = make_card(parent, "定点钓鱼")
+        card = make_card(parent, "帧率设置")
         card_row(
             card,
-            "点位与模型配置",
-            "打开 point_fishing/auto_fish_config.json，可调整扫描像素、抛竿/收竿延时等参数。",
+            "帧率配置",
+            "总开关、目标帧率、游戏路径、自动接管与后台降帧设置保存在 config/fps.json，可在「帧率设置」页修改。",
             lambda box: small_button(
-                box, "打开配置文件", lambda: app._open_path(ROOT / "point_fishing" / "auto_fish_config.json")
-            ).pack(),
-        )
-        card_row(
-            card,
-            "运行日志",
-            "查看定点钓鱼每次运行的截图与日志。",
-            lambda box: small_button(
-                box, "打开日志目录", lambda: app._open_folder("point_fishing/auto_fish_logs")
+                box, "打开配置目录", lambda: app._open_folder("config")
             ).pack(),
         )
 
@@ -1322,19 +1818,19 @@ def build_ui(app) -> None:
             ).pack(),
         )
 
-        card = make_card(parent, "渔获统计")
+        card = make_card(parent, "生物统计")
         card_row(
             card,
             "统计记录",
-            "自动统计今日、本次运行与累计渔获，并保存最近 30 条记录；「鱼种统计」只显示本次运行的数据，杂项单独列出。数据保存在 data/catch_stats.json。",
+            "包含渔获统计、赶海统计、捉虫统计三个可切换页面，分别保存今日、本次运行与累计记录，并保存最近 30 条记录；图鉴外的名称单独列为「杂项」。数据分别保存在 data/catch_stats.json、data/coast_stats.json、data/insect_stats.json。",
             lambda box: small_button(
-                box, "清空全部统计", app._clear_catch_stats, danger=True
+                box, "清空当前统计", app._clear_catch_stats, danger=True
             ).pack(),
         )
         card_row(
             card,
             "识别数据",
-            "鱼获提示模板位于 templates/catch，鱼类图鉴（139 种鱼及稀有度）位于 data/fish_encyclopedia.json；相关阈值可在 config/default.json 的 catch 段调整。",
+            "提示模板位于 templates/catch；图鉴位于 data/fish_encyclopedia.json（139 种鱼）、data/coast_encyclopedia.json（82 种海岸生物）、data/insect_encyclopedia.json（96 种昆虫）；阈值可在 config/default.json 的 catch 段调整。",
             lambda box: small_button(
                 box, "打开数据目录", lambda: app._open_folder("data")
             ).pack(),
@@ -1347,8 +1843,8 @@ def build_ui(app) -> None:
         card_row(
             card,
             "记住任务开关状态",
-            "开启：退出时保存六个任务的开关，下次启动恢复（只恢复开关，不自动开始）。\n"
-            "关闭：每次启动六个任务全部为关闭。",
+            "开启：退出时保存所有任务与生物统计分类开关，下次启动恢复（只恢复开关，不自动开始）。\n"
+            "关闭：每次启动全部功能开关为关闭。",
             lambda box: make_toggle(
                 box, remember_var, command=lambda: app._change_setting(
                     "remember_tasks", bool(remember_var.get())
@@ -1482,11 +1978,11 @@ def build_ui(app) -> None:
         )
         badge_box.pack(side=tk.LEFT, padx=(10, 0), pady=(8, 0))
         tk.Label(
-            badge_box.inner, text="v1.2", bg=SELECT_BG, fg=ACCENT,
+            badge_box.inner, text="v1.3", bg=SELECT_BG, fg=ACCENT,
             font=fnt(13, True), padx=7, pady=2,
         ).pack()
         tk.Label(
-            title_box, text="《星布谷地》桌面自动化与辅助小助手", bg=CARD, fg=MUTED,
+            title_box, text="《星布谷地》桌面辅助与帧率设置小工具", bg=CARD, fg=MUTED,
             font=fnt(14),
         ).pack(anchor=tk.W, pady=(4, 0))
         tk.Label(
@@ -1544,11 +2040,12 @@ def build_ui(app) -> None:
 
         card = make_card(parent, "关于本工具")
         for key, val in [
-            ("版本", "BetterPP v1.2"),
+            ("版本", "BetterPP v1.3"),
             ("创作者", "B站 UP 主 @善恶潮汐"),
-            ("运行方式", "外部截图识别 + 模拟键鼠，不读取/写入游戏内存，不注入游戏进程"),
+            ("运行方式", "外部截图识别 + 模拟键鼠（任务功能）；帧率设置会读写游戏进程运行时内存中的帧率变量，不修改游戏文件或存档，不注入 DLL"),
+            ("帧率数据", "配置文件 config/fps.json；运行时定位 UnityPlayer.dll 中的帧率变量并在游戏运行期间持续写入所选上限"),
             ("菜谱数据", "本地 data/recipes.json（137 道菜，来源：星布谷地菜谱_精简版）"),
-            ("渔获数据", "本地 data/catch_stats.json + data/fish_encyclopedia.json（139 种鱼及稀有度）"),
+            ("生物统计数据", "本地 data/catch_stats.json、data/coast_stats.json、data/insect_stats.json，以及对应鱼类（139 种）、海岸生物（82 种）、昆虫（96 种）图鉴"),
             ("使用说明", "启动页“点击查看文档与教程”，或上方“查看使用说明”按钮"),
         ]:
             row = tk.Frame(card, bg=CARD)
@@ -1572,12 +2069,13 @@ def build_ui(app) -> None:
     def build_debug_tab(parent):
         card = make_card(parent, "版本与环境信息")
         info_rows = [
-            ("BetterPP", "v1.2"),
+            ("BetterPP", "v1.3"),
             ("创作者", "B站 UP 主 @善恶潮汐"),
             ("Python", platform.python_version()),
             ("系统", platform.platform()),
             ("程序目录", str(ROOT)),
             ("配置目录", str(ROOT / "config")),
+            ("帧率配置", str(ROOT / "config" / "fps.json")),
             ("日志目录", str(ROOT / "logs")),
         ]
         for key, val in info_rows:

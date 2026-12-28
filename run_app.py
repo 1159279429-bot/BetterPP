@@ -55,7 +55,7 @@ def _ensure_admin() -> None:
     try:
         ctypes.windll.user32.MessageBoxW(
             0,
-            "BetterPP 需要管理员权限才能控制游戏窗口。\n"
+            "BetterPP 需要管理员权限才能识别游戏窗口并使用帧率设置功能。\n"
             "请在 Windows 弹出的用户帐户控制（UAC）提示中点击「是」。\n"
             "如果没有出现提示，请右键 BetterPP.exe，选择「以管理员身份运行」。",
             "BetterPP",
